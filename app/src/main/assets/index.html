@@ -856,6 +856,7 @@
     </div>
     <textarea id="wpPaste" class="wp-paste" rows="3" placeholder="한꺼번에 붙여넣기 (엑셀 복사 가능)&#10;명칭 / 위도 / 경도 / V&#10;예) WP1 / 33°10.0'N / 125°30.0'E / V"></textarea>
     <button class="btn-sec" onclick="pasteCustomWps()">📥 붙여넣은 목록 추가</button>
+    <button class="btn-sec" onclick="resetWpDefault()">♻ 이 항로를 기본 웨이포인트(메모장 데이터)로 복원</button>
 
     <div class="sec-title">4. 기상 데이터 & 설정 백업</div>
     <button class="btn-sec" onclick="refreshGpsAndWeather(true)">🔄 Open-Meteo 최신 해류·바람 강제 재수신</button>
@@ -883,11 +884,13 @@ const PORTS = {
 const QUICK_ROUTES = [
   { from: "INC", to: "PTK", label: "인천→평택" },
   { from: "PTK", to: "HPH", label: "평택→하이퐁" },
+  { from: "HPH", to: "SHK", label: "하이퐁→세이코" },
+  { from: "SHK", to: "INC", label: "세이코→인천" },
+  { from: "HPH", to: "INC", label: "하이퐁→인천(직항)" },
   { from: "HPH", to: "HKG", label: "하이퐁→홍콩" },
   { from: "HKG", to: "SHK", label: "홍콩→세이코" },
   { from: "SHK", to: "HKG", label: "세이코→홍콩" },
-  { from: "HKG", to: "INC", label: "홍콩→인천" },
-  { from: "HPH", to: "INC", label: "하이퐁→인천(직항)" }
+  { from: "HKG", to: "INC", label: "홍콩→인천" }
 ];
 
 // Reusable maritime corridor waypoints
@@ -955,7 +958,7 @@ function buildRoute(fromId, toId, cfg) {
       add(WP.INC_CH3, { id: "inc_ch3", name: "인천 제3항로(12kts↓)", limit: 11.8, type: "cap" });
       add(WP.INC_BERTH, { id: "inc_inner", name: "인천신항 내항(8kts↓)", limit: cfg.incheonInnerSog, type: "cap" });
     }
-    return raw;
+    return insertCustomWps(raw, fromId, toId);
   }
 
   // Case 2: HKG <-> SHK short shuttle
@@ -969,7 +972,7 @@ function buildRoute(fromId, toId, cfg) {
       add(WP.SHK_CH, { id: "shk_out", name: "세이코 출항수로(8kts↓)", limit: 7.8, type: "cap" });
       add(WP.HKG_PS, { id: "hk_in", name: "홍콩 내항수로(12kts↓)", limit: 11.5, type: "cap" });
     }
-    return raw;
+    return insertCustomWps(raw, fromId, toId);
   }
 
   // General departure segment
@@ -1062,8 +1065,12 @@ function buildRoute(fromId, toId, cfg) {
 }
 
 // 사용자 웨이포인트: 입력한 순서대로 통과하도록 앞선 웨이포인트 이후 구간에서 우회 거리가 가장 적은 곳에 끼워 넣고, 해당 구간의 속도제한을 이어받음
-function insertCustomWps(raw, fromId, toId) {
+// 8점 이상이면 전체 항적으로 보고, 제한구간과 무관한 기본 경유점은 제거해 이중 경로(지그재그)를 막음
+function insertCustomWps(raw0, fromId, toId) {
   const list = wpListFor(fromId, toId);
+  const dense = list.length >= 8;
+  let raw = dense ? raw0.filter((p, i) => i === 0 || i === raw0.length - 1 || p.zone || raw0[i + 1].zone) : raw0;
+  const tzAt = (lat, lon) => (lat >= 33.2 ? 9 : lon < 108.25 ? 7 : 8);
   let minI = 0;
   list.forEach((w, cidx) => {
     let bestI = minI, bestExcess = Infinity;
@@ -1082,9 +1089,11 @@ function insertCustomWps(raw, fromId, toId) {
       zoneB = { ...b.zone, share: b.zone.share * (1 - r) };
     }
     raw[bestI + 1] = { ...b, zone: zoneB };
-    raw.splice(bestI + 1, 0, { name: w.name, lat: w.lat, lon: w.lon, tz: a.tz, zone: zoneA, isCustom: true, cidx });
+    raw.splice(bestI + 1, 0, { name: w.name, lat: w.lat, lon: w.lon, tz: tzAt(w.lat, w.lon), zone: zoneA, isCustom: true, cidx });
     minI = bestI + 1;
   });
+  // 출항지 기준점보다 첫 웨이포인트가 가까운 항적 시작점이면 그곳을 출발점으로 사용
+  if (dense && raw.length > 2 && raw[1].isCustom && haversineNm(raw[0].lat, raw[0].lon, raw[1].lat, raw[1].lon) <= 30) raw.shift();
   return raw;
 }
 
@@ -1124,9 +1133,41 @@ function appendKoreaArrival(raw, toId, cfg) {
 // =========================================================
 const LOAD_PRESETS = {
   laden:   [ { rpm: 60, stw: 7.4 }, { rpm: 75, stw: 9.4 }, { rpm: 90, stw: 11.4 }, { rpm: 105, stw: 13.3 }, { rpm: 115, stw: 14.5 } ],
-  medium:  [ { rpm: 60, stw: 7.8 }, { rpm: 75, stw: 9.8 }, { rpm: 90, stw: 11.9 }, { rpm: 105, stw: 13.8 }, { rpm: 115, stw: 15.0 } ],
+  medium:  [ { rpm: 88, stw: 12.65 }, { rpm: 90, stw: 12.89 }, { rpm: 95, stw: 13.51 }, { rpm: 100, stw: 14.12 }, { rpm: 105, stw: 14.73 }, { rpm: 110, stw: 15.34 }, { rpm: 115, stw: 15.95 }, { rpm: 117, stw: 16.20 }, { rpm: 119, stw: 16.44 } ],
   ballast: [ { rpm: 60, stw: 8.2 }, { rpm: 75, stw: 10.3 }, { rpm: 90, stw: 12.4 }, { rpm: 105, stw: 14.4 }, { rpm: 115, stw: 15.6 } ]
 };
+
+// 본선 항로 웨이포인트(메모장 파일 기준, "위도,경도;..." 십진도). 오기로 보이는 4곳은 보정/제외함
+const DEFAULT_WPS = {
+  "PTK-HPH": "36.96867,126.834;36.98167,126.81333;36.99917,126.72733;37.01483,126.70633;37.04367,126.68167;37.10483,126.60083;37.139,126.5265;37.1415,126.378;37.07833,126.312;37.05567,126.2745;36.947,126.07283;36.73333,125.9195;36.6415,125.90667;36.4795,125.82133;36.25933,125.70233;34.61567,125.27867;34.1135,124.87433;29.5915,123.44667;27.50683,122.46117;25.43917,120.533;23.51833,118.26617;22.58033,116.83633;20.426,111.859;20.25967,111.05917;20.25733,110.91867;20.2365,110.82683;20.23667,110.72867;20.2405,110.498;20.20833,110.3715;20.17217,110.1095;20.14883,109.91817;20.177,109.87333;20.302,109.645;20.43033,108.37383;20.56083,107.094;20.59983,106.935;20.61667,106.91667",
+  "HPH-SHK": "20.865,106.72333;20.86167,106.72833;20.85833,106.73333;20.855,106.74167;20.85,106.75667;20.84667,106.765;20.835,106.785;20.83167,106.79;20.83167,106.81667;20.83,106.82167;20.82833,106.825;20.825,106.82833;20.81833,106.835;20.815,106.84167;20.815,106.84833;20.81833,106.885;20.82,106.89;20.81833,106.89333;20.81667,106.89833;20.81333,106.90167;20.78667,106.91833;20.7,106.98667;20.685,106.96667;20.65,106.86667;20.62833,106.89833;20.585,106.99;20.39,108.38;20.28,108.595;20.25333,109.71333;20.15,109.855;20.12667,110.04667;20.17833,110.38167;20.235,110.495;20.235,110.72333;20.25167,110.91667;20.25333,111.00833;20.83333,112.15667;21.42667,113.10667;21.98333,114;22.11,114.24167;22.13333,114.24167;22.21667,114.165",
+  "SHK-INC": "22.47283,113.8815;22.45767,113.8825;22.43667,113.88333;22.41667,113.88667;22.36833,113.90117;22.35,113.9325;22.34433,113.96167;22.3455,114.02317;22.35933,114.05667;22.35983,114.06767;22.35333,114.07317;22.31067,114.08833;22.27133,114.10667;22.245,114.12;22.20733,114.17167;22.15,114.208;22.11717,114.209;22.1055,114.37483;21.928,114.7505;22.10483,115.419;22.34617,115.92517;22.892,117.32017;23.37017,117.87;23.95633,118.46183;24.18767,118.85117;24.80967,119.67383;25.3045,120.19483;28.776,122.55183;30.73533,123.68883;34.074,124.9015;34.60467,125.27117;35.43367,125.55217;36.41067,125.8825;36.721,125.96383;36.88883,126.07283;37.01117,126.1735;37.0795,126.27083;37.11917,126.32367;37.15417,126.339;37.175,126.37267;37.21833,126.41333;37.26417,126.41467;37.3015,126.43183",
+  "INC-PTK": "37.34167,126.63167;37.33083,126.60833;37.33083,126.575;37.32583,126.47667;37.34167,126.44;37.32833,126.33333;37.27333,126.25;37.156,126.16867;37.08417,126.10417;36.9895,126.10417;37,126.16667;37.055,126.295;37.13167,126.38;37.13167,126.49667;37.135,126.52333;37.035,126.68833;37,126.72;36.98167,126.81333;36.97333,126.83083",
+  "HPH-INC": "20.865,106.72333;20.86167,106.73;20.85833,106.73333;20.85333,106.74833;20.84667,106.76667;20.83167,106.79;20.83167,106.81667;20.83,106.82333;20.82667,106.82833;20.81667,106.83833;20.81333,106.84333;20.81833,106.885;20.82,106.89167;20.81667,106.89833;20.81167,106.90333;20.785,106.92;20.665,107.01333;20.65833,107.005;20.65,106.86667;20.65667,106.89833;20.585,106.99;20.39,108.38;20.34667,108.71833;20.15833,109.7;20.12,109.81833;20.12667,110.04667;20.17833,110.38167;20.235,110.495;20.235,110.72333;20.23333,110.82;20.25167,110.91667;20.25333,111.00833;20.83333,112.15667;21.50833,113.505;22.33667,115.93333;23.02,117.50167;24.76167,119.73833;25.34667,120.34667;28.75333,122.68833;30.72167,123.75167;34.02167,125.25167;34.23833,125.40167;34.35167,125.555;34.46,125.63;35.85,125.72667;36.72167,125.96333;36.88833,126.07667;37.01167,126.17333;37.08,126.27167;37.11833,126.32333;37.15333,126.33833;37.175,126.37333;37.21833,126.41333;37.26333,126.415;37.30167,126.43167"
+};
+const DATA_VER = 2;
+
+function parseDefaultWps(key) {
+  return DEFAULT_WPS[key].split(";").map((s, i) => {
+    const [lat, lon] = s.split(",").map(Number);
+    return { name: `WP${i + 1}`, lat, lon, eta: false };
+  });
+}
+
+// 데이터 버전이 오르면 1회 기본 웨이포인트·RPM 커브로 갱신
+function applyDataUpdates(st) {
+  if ((st.dataVer || 0) >= DATA_VER) return st;
+  st.customWps = st.customWps || {};
+  Object.keys(DEFAULT_WPS).forEach(k => {
+    const [a, b] = k.split("-");
+    delete st.customWps[`${b}-${a}`];
+    st.customWps[k] = parseDefaultWps(k);
+  });
+  st.config.curve = JSON.parse(JSON.stringify(LOAD_PRESETS.medium));
+  st.weatherCache = null;
+  st.dataVer = DATA_VER;
+  return st;
+}
 
 const STORAGE_KEY = "voyage_eta_galaxy_v1";
 let state = loadState();
@@ -1162,18 +1203,18 @@ function defaultState() {
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaultState();
+    if (!raw) return applyDataUpdates(defaultState());
     const parsed = JSON.parse(raw);
     const def = defaultState();
-    return {
+    return applyDataUpdates({
       ...def,
       ...parsed,
       config: { ...def.config, ...(parsed.config || {}) },
       pos: { ...def.pos, ...(parsed.pos || {}) },
       watchRunning: false
-    };
+    });
   } catch (e) {
-    return defaultState();
+    return applyDataUpdates(defaultState());
   }
 }
 
@@ -2303,6 +2344,15 @@ function removeCustomWp(i) {
   const list = wpListFor(state.from, state.to).slice();
   list.splice(i, 1);
   setWpList(list);
+}
+
+function resetWpDefault() {
+  const direct = `${state.from}-${state.to}`, rev = `${state.to}-${state.from}`;
+  const key = DEFAULT_WPS[direct] ? direct : DEFAULT_WPS[rev] ? rev : null;
+  if (!key) { showToast("이 항로의 기본 웨이포인트 데이터가 없습니다."); return; }
+  if (!confirm("현재 항로의 웨이포인트를 기본값으로 되돌립니다. 계속할까요?")) return;
+  const list = parseDefaultWps(key);
+  setWpList(key === direct ? list : list.reverse());
 }
 
 function toggleManualPos() {
