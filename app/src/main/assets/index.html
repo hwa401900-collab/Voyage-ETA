@@ -737,7 +737,7 @@
 
     <!-- 속력별 ETA -->
     <div class="speed-box">
-      <div class="slider-hdr"><span>속력별 ETA (STW 기준 · 조류 반영)</span></div>
+      <div class="slider-hdr"><span>속력별 ETA (평균 SOG 기준 · RPM은 조류 보정 후)</span></div>
       <div id="speedTable"></div>
     </div>
 
@@ -1973,10 +1973,21 @@ function renderSpeedTable() {
   const sim = lastSim;
   if (!sim || sim.route.length < 2) { el.innerHTML = ""; return; }
   const now = Date.now();
+  const run = (stw) => simulateRoute(sim.route, sim.proj, sim.startLat, sim.startLon, stw, now, sim.route.length - 1);
+  const avgSog = (r) => r.totalDistNm / Math.max(1e-6, (r.endUtcMs - now) / 3600000);
+  const curSog = sim.totalHours > 0 ? sim.totalDistNm / sim.totalHours : 0;
   const rows = SPEED_LIST.map(v => {
-    const r = simulateRoute(sim.route, sim.proj, sim.startLat, sim.startLon, v, now, sim.route.length - 1);
-    const cur = Math.abs(v - sim.baseStw) < 0.25 ? " cur" : "";
-    return `<div class="speed-row${cur}"><span>${v.toFixed(1)} kts</span><span>${Math.round(stwToRpm(v))} RPM</span><span>${fmtDateTz(r.endUtcMs, sim.destTz)}</span><span>${fmtDuration((r.endUtcMs - now) / 3600000)}</span></div>`;
+    // 항로 평균 SOG가 v가 되는 STW를 이분법으로 찾음
+    let lo = 4, hi = 25, r = run(v);
+    for (let k = 0; k < 14; k++) {
+      const mid = (lo + hi) / 2;
+      r = run(mid);
+      if (avgSog(r) < v) lo = mid; else hi = mid;
+    }
+    const stw = (lo + hi) / 2;
+    r = run(stw);
+    const cur = Math.abs(v - curSog) < 0.25 ? " cur" : "";
+    return `<div class="speed-row${cur}"><span>${v.toFixed(1)} kts</span><span>${Math.round(stwToRpm(stw))} RPM</span><span>${fmtDateTz(r.endUtcMs, sim.destTz)}</span><span>${fmtDuration((r.endUtcMs - now) / 3600000)}</span></div>`;
   });
   el.innerHTML = `<div class="speed-row hdr"><span>속력</span><span>RPM</span><span>도착 ETA</span><span>소요</span></div>` + rows.join("");
 }
