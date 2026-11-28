@@ -321,6 +321,20 @@
   .metric .v.green { color: var(--green); }
 
   /* Speed zone breakdown pill list */
+  .target-box { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); }
+  .target-box input {
+    width: 100%;
+    background: #08101C;
+    border: 1px solid #2A456B;
+    border-radius: 7px;
+    color: var(--text);
+    font-size: 13px;
+    padding: 6px 8px;
+    margin-top: 6px;
+  }
+  .target-result { margin-top: 8px; font-size: 12px; line-height: 1.6; }
+  .target-result b { color: #22D3EE; }
+  .target-result .warn { color: #F87171; font-weight: 700; }
   .zone-list {
     margin-top: 8px;
     display: flex;
@@ -672,6 +686,16 @@
         <div class="k">평균 해류/풍랑</div>
         <div class="v green" id="mEnv">-- kts</div>
       </div>
+    </div>
+
+    <!-- Target arrival time -> required speed -->
+    <div class="target-box">
+      <div class="slider-hdr">
+        <span>차항 도착 목표 (현지시각 GMT<span id="targetTzTxt">+9</span>)</span>
+        <button class="tiny-btn" onclick="clearTargetEta()">해제</button>
+      </div>
+      <input id="targetEtaInput" type="datetime-local" onchange="onTargetEtaChange()" />
+      <div id="targetResult" class="target-result"></div>
     </div>
 
     <!-- Active Speed Zones on this route -->
@@ -1069,6 +1093,7 @@ function defaultState() {
     },
     qiongManualCur: null, // null = use API auto, number = manual override
     customWps: {},        // { "PTK-HPH": [{ name, lat, lon }] }
+    targetEtas: {},       // { "PTK-HPH": "2026-12-01T10:00" } 도착항 현지시각
     weatherCache: null,   // { routeKey, fetchedAtMs, bytes, points: [...] }
     totalBytes: 0,
     watchLimit: 9.8,
@@ -1743,6 +1768,7 @@ function renderAll() {
   }
 
   document.getElementById("mapDistTxt").textContent = `잔여 ${lastSim.totalDistNm.toFixed(1)} NM`;
+  renderTarget();
   drawMap();
 }
 
@@ -1909,6 +1935,91 @@ function onPortDropdownChange() {
     return;
   }
   selectRoute(f, t);
+}
+
+// 목표 도착시각(도착항 현지시각, "YYYY-MM-DDTHH:mm") -> UTC ms
+function targetUtcMs(str, tz) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(str || "");
+  if (!m) return null;
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - tz * 3600_000;
+}
+
+// 제한구간(캡·경주해협 고정시간)을 반영해 목표시각에 맞추는 순항 SOG를 이분법으로 산출
+function solveCruiseSog(segs, availH) {
+  const fixedH = segs.reduce((s, g) => s + (g.zone && g.zone.type === "qiongzhou" ? g.segHours : 0), 0);
+  const timeAt = (v) => fixedH + segs.reduce((s, g) => {
+    if (g.zone && g.zone.type === "qiongzhou") return s;
+    const cap = g.zone && g.zone.type === "cap" ? Number(g.zone.limit) : Infinity;
+    return s + g.dist / Math.min(v, cap);
+  }, 0);
+  if (availH <= fixedH || timeAt(40) > availH) return null;
+  let lo = 1, hi = 40;
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo + hi) / 2;
+    if (timeAt(mid) > availH) lo = mid; else hi = mid;
+  }
+  return hi;
+}
+
+function fmtHm(h) {
+  const m = Math.round(h * 60);
+  return `${Math.floor(m / 60)}시간 ${String(m % 60).padStart(2, "0")}분`;
+}
+
+function renderTarget() {
+  const sim = lastSim;
+  const base = `${state.from}-${state.to}`;
+  const str = (state.targetEtas && state.targetEtas[base]) || "";
+  const input = document.getElementById("targetEtaInput");
+  const out = document.getElementById("targetResult");
+  document.getElementById("targetTzTxt").textContent = (sim.destTz >= 0 ? "+" : "") + sim.destTz;
+  if (document.activeElement !== input) input.value = str;
+  const tgt = targetUtcMs(str, sim.destTz);
+  if (tgt === null) { out.innerHTML = ""; return; }
+
+  const availH = (tgt - Date.now()) / 3600_000;
+  if (availH <= 0) { out.innerHTML = `<span class="warn">목표 시각이 이미 지났습니다.</span>`; return; }
+
+  const avg = sim.totalDistNm / availH;
+  const diffH = (sim.etaUtcMs - tgt) / 3600_000;
+  const diffTxt = Math.abs(diffH) < 1 / 120 ? "목표와 일치"
+    : diffH > 0 ? `현재 RPM ${state.rpm} 기준 ${fmtHm(diffH)} 늦음` : `현재 RPM ${state.rpm} 기준 ${fmtHm(-diffH)} 빠름`;
+  let html = `남은 시간 <b>${fmtHm(availH)}</b> · 잔여 ${sim.totalDistNm.toFixed(1)} NM<br>` +
+             `필요 평균 SOG <b>${avg.toFixed(2)} kts</b><br>`;
+
+  const cruise = solveCruiseSog(sim.segDetails, availH);
+  if (cruise === null) {
+    html += `<span class="warn">제한구간·경주해협 고정시간을 고려하면 목표 시각 도착이 불가능합니다.</span>`;
+  } else {
+    const needStw = Math.max(2, cruise - sim.avgEnv);
+    const rpm = Math.round(stwToRpm(needStw));
+    const maxRpm = Math.max(...state.config.curve.map(p => p.rpm));
+    html += `제한구간 제외 순항 SOG <b>${cruise.toFixed(2)} kts</b> → 필요 STW ${needStw.toFixed(1)} kts · 권고 <b>${rpm} RPM</b><br>`;
+    if (rpm > maxRpm) html += `<span class="warn">커브 최대 RPM(${maxRpm})을 초과합니다.</span><br>`;
+    html += `${diffTxt}`;
+    html += ` <button class="tiny-btn" onclick="applyTargetRpm(${rpm})">이 RPM 적용</button>`;
+  }
+  out.innerHTML = html;
+}
+
+function onTargetEtaChange() {
+  const base = `${state.from}-${state.to}`;
+  state.targetEtas = state.targetEtas || {};
+  const v = document.getElementById("targetEtaInput").value;
+  if (v) state.targetEtas[base] = v; else delete state.targetEtas[base];
+  saveState();
+  renderTarget();
+}
+
+function clearTargetEta() {
+  document.getElementById("targetEtaInput").value = "";
+  onTargetEtaChange();
+}
+
+function applyTargetRpm(rpm) {
+  state.rpm = rpm;
+  saveState();
+  runSimulation();
 }
 
 function onRpmChange() {
