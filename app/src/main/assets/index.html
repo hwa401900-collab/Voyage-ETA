@@ -733,19 +733,14 @@
     </div>
   </div>
 
-  <!-- Custom Waypoints -->
+  <!-- Custom Waypoints (등록은 ⚙ 설정창) -->
   <div class="card" id="wpCard">
     <div class="card-hdr">
       <span class="card-label">웨이포인트 (입력 순서 = 통과 순서)</span>
       <span class="card-label" id="wpCount" style="color:#38BDF8;"></span>
     </div>
     <div class="wp-list" id="wpList"></div>
-    <div class="wp-form">
-      <input id="wpName" type="text" autocomplete="off" placeholder="이름 (선택)" />
-      <input id="wpLat" type="text" autocomplete="off" placeholder="위도 예: 33°10.0'N" />
-      <input id="wpLon" type="text" autocomplete="off" placeholder="경도 예: 125°30.0'E" />
-      <button class="mini-btn" onclick="addCustomWp()">추가</button>
-    </div>
+    <button class="mini-btn" style="width:100%;margin-top:8px;" onclick="openSettings(true)">＋ 웨이포인트 등록·수정 (설정)</button>
   </div>
 
   <!-- Minimal ECDIS Map -->
@@ -810,7 +805,19 @@
       <input id="cfgQiongHours" type="number" step="0.1" />
     </div>
 
-    <div class="sec-title">3. 기상 데이터 & 설정 백업</div>
+    <div class="sec-title" id="wpSettingsSec">3. 웨이포인트 등록 (입력 순서 = 통과 순서)</div>
+    <div class="form-row" style="display:block;color:#94A3B8;font-size:11px;">
+      현재 항로 <b id="wpSettingsRoute"></b> 기준으로 저장되며, 반대 방향 항로에서는 순서를 뒤집어 그대로 사용합니다. 좌표는 WGS-84 도·분(예: 33°10.0'N) 또는 소수 도.
+    </div>
+    <div class="wp-list" id="wpSettingsList"></div>
+    <div class="wp-form">
+      <input id="wpName" type="text" autocomplete="off" placeholder="이름 (선택)" />
+      <input id="wpLat" type="text" autocomplete="off" placeholder="위도 예: 33°10.0'N" />
+      <input id="wpLon" type="text" autocomplete="off" placeholder="경도 예: 125°30.0'E" />
+      <button class="mini-btn" onclick="addCustomWp()">추가</button>
+    </div>
+
+    <div class="sec-title">4. 기상 데이터 & 설정 백업</div>
     <button class="btn-sec" onclick="refreshGpsAndWeather(true)">🔄 Open-Meteo 최신 해류·바람 강제 재수신</button>
     <button class="btn-sec" onclick="exportConfigJson()">📋 설정 JSON 복사 (백업)</button>
     <button class="btn-sec" onclick="importConfigJson()">📥 설정 JSON 불러오기</button>
@@ -1016,7 +1023,7 @@ function buildRoute(fromId, toId, cfg) {
 
 // 사용자 웨이포인트: 입력한 순서대로 통과하도록 앞선 웨이포인트 이후 구간에서 우회 거리가 가장 적은 곳에 끼워 넣고, 해당 구간의 속도제한을 이어받음
 function insertCustomWps(raw, fromId, toId) {
-  const list = (state.customWps && state.customWps[`${fromId}-${toId}`]) || [];
+  const list = wpListFor(fromId, toId);
   let minI = 0;
   list.forEach((w, cidx) => {
     let bestI = minI, bestExcess = Infinity;
@@ -1041,9 +1048,17 @@ function insertCustomWps(raw, fromId, toId) {
   return raw;
 }
 
+// 항로별 웨이포인트 목록(진행 방향 순). 반대 방향으로 저장된 항로는 순서를 뒤집어 공유
+function wpListFor(from, to) {
+  const m = state.customWps || {};
+  if (m[`${from}-${to}`]) return m[`${from}-${to}`];
+  if (m[`${to}-${from}`]) return m[`${to}-${from}`].slice().reverse();
+  return [];
+}
+
 function routeKeyOf() {
   const base = `${state.from}-${state.to}`;
-  const list = (state.customWps && state.customWps[base]) || [];
+  const list = wpListFor(state.from, state.to);
   return list.length ? `${base}|${list.map(w => `${w.lat.toFixed(4)},${w.lon.toFixed(4)}`).join(";")}` : base;
 }
 
@@ -1569,7 +1584,7 @@ window.onMonitorUpdate = function(info) {
   if (!info) return;
   state.watchRunning = !!info.running;
   state.watchLive = info;
-  if (info.lat && info.lon && Math.abs(info.lat) > 0.01) {
+  if (info.lat && info.lon && Math.abs(info.lat) > 0.01 && state.pos.source !== "수동입력") {
     state.pos = { lat: info.lat, lon: info.lon, sog: info.sog, source: "감시 GPS" };
     runSimulation();
   } else {
@@ -1646,12 +1661,13 @@ function openBatterySettings() {
 // =========================================================
 // 7. UI RENDERING
 // =========================================================
-function fmtDms(val, posChar, negChar) {
+function fmtDms(val, posChar, negChar, dec = 1) {
   const dir = val >= 0 ? posChar : negChar;
   const a = Math.abs(val);
-  const d = Math.floor(a);
-  const m = ((a - d) * 60).toFixed(1);
-  return `${d}°${m.padStart(4, "0")}'${dir}`;
+  let d = Math.floor(a);
+  let m = ((a - d) * 60).toFixed(dec);
+  if (parseFloat(m) >= 60) { d += 1; m = (0).toFixed(dec); }
+  return `${d}°${m.padStart(dec + 3, "0")}'${dir}`;
 }
 
 function fmtDateTz(utcMs, tzOffsetHours) {
@@ -2024,7 +2040,7 @@ function renderTarget() {
   const out = document.getElementById("targetResult");
 
   // 목표 지점 선택: 도착항 + 아직 통과하지 않은 웨이포인트
-  const list = (state.customWps && state.customWps[`${state.from}-${state.to}`]) || [];
+  const list = wpListFor(state.from, state.to);
   const opts = [`<option value="dest">도착항 (${PORTS[state.to].name})</option>`];
   list.forEach((w, i) => {
     const j = sim.route.findIndex(p => p.cidx === i);
@@ -2111,8 +2127,7 @@ function onQiongSlider() {
 let wpPassedPrev = { key: null, count: 0 };
 
 function renderWpList() {
-  const base = `${state.from}-${state.to}`;
-  const list = (state.customWps && state.customWps[base]) || [];
+  const list = wpListFor(state.from, state.to);
   const sim = lastSim;
   let passedCount = 0, nextMarked = false;
   const rows = list.map((w, i) => {
@@ -2138,17 +2153,35 @@ function renderWpList() {
     return `
     <div class="wp-row" style="${color}">
       <span>${i + 1}. ${w.name.replace(/[<>&]/g, "")} · ${fmtDms(w.lat, "N", "S")} ${fmtDms(w.lon, "E", "W")}<br><small>${status}</small></span>
-      <button onclick="removeCustomWp(${i})">✕</button>
     </div>`;
   });
   document.getElementById("wpCount").textContent = list.length ? `${passedCount}/${list.length} 통과` : "";
-  document.getElementById("wpList").innerHTML = rows.join("");
+  document.getElementById("wpList").innerHTML = list.length ? rows.join("") : `<div style="font-size:12px;color:#94A3B8;">등록된 웨이포인트 없음</div>`;
+  renderWpSettingsList(list);
 
   const key = routeKeyOf();
   if (wpPassedPrev.key === key && passedCount > wpPassedPrev.count) {
     showToast(`📍 ${list[passedCount - 1].name} 통과`);
   }
   wpPassedPrev = { key, count: passedCount };
+}
+
+function renderWpSettingsList(list) {
+  document.getElementById("wpSettingsRoute").textContent = `${PORTS[state.from].name} → ${PORTS[state.to].name}`;
+  document.getElementById("wpSettingsList").innerHTML = list.map((w, i) => `
+    <div class="wp-row">
+      <span>${i + 1}. ${w.name.replace(/[<>&]/g, "")} · ${fmtDms(w.lat, "N", "S")} ${fmtDms(w.lon, "E", "W")}</span>
+      <button onclick="removeCustomWp(${i})">✕</button>
+    </div>`).join("");
+}
+
+// 저장 위치(정방향/역방향 키)를 찾아 진행 방향 순서 기준으로 추가·삭제
+function wpStore() {
+  const m = state.customWps = state.customWps || {};
+  const direct = `${state.from}-${state.to}`, rev = `${state.to}-${state.from}`;
+  if (m[direct]) return { key: direct, reversed: false };
+  if (m[rev]) return { key: rev, reversed: true };
+  return { key: direct, reversed: false };
 }
 
 function addCustomWp() {
@@ -2158,10 +2191,10 @@ function addCustomWp() {
     showToast("올바른 위도·경도를 입력하세요.");
     return;
   }
-  const base = `${state.from}-${state.to}`;
-  const list = (state.customWps[base] = state.customWps[base] || []);
+  const { key, reversed } = wpStore();
+  const list = (state.customWps[key] = state.customWps[key] || []);
   const name = document.getElementById("wpName").value.trim() || `WP${list.length + 1}`;
-  list.push({ name, lat, lon });
+  if (reversed) list.unshift({ name, lat, lon }); else list.push({ name, lat, lon });
   ["wpName", "wpLat", "wpLon"].forEach(id => { document.getElementById(id).value = ""; });
   saveState();
   runSimulation();
@@ -2169,10 +2202,10 @@ function addCustomWp() {
 }
 
 function removeCustomWp(i) {
-  const base = `${state.from}-${state.to}`;
-  const list = state.customWps[base] || [];
-  list.splice(i, 1);
-  if (!list.length) delete state.customWps[base];
+  const { key, reversed } = wpStore();
+  const list = state.customWps[key] || [];
+  list.splice(reversed ? list.length - 1 - i : i, 1);
+  if (!list.length) delete state.customWps[key];
   saveState();
   runSimulation();
 }
@@ -2181,8 +2214,8 @@ function toggleManualPos() {
   const box = document.getElementById("manualPosBox");
   box.classList.toggle("open");
   if (box.classList.contains("open")) {
-    document.getElementById("manualLat").value = fmtDms(state.pos.lat, "N", "S");
-    document.getElementById("manualLon").value = fmtDms(state.pos.lon, "E", "W");
+    document.getElementById("manualLat").value = fmtDms(state.pos.lat, "N", "S", 3);
+    document.getElementById("manualLon").value = fmtDms(state.pos.lon, "E", "W", 3);
   }
 }
 
@@ -2220,9 +2253,14 @@ function applyManualPos() {
   document.getElementById("manualPosBox").classList.remove("open");
   saveState();
   runSimulation();
+  if (lastSim && lastSim.proj.useStart) {
+    showToast("입력 위치가 항로에서 120NM 이상 떨어져 있어 출항지 기준으로 계산합니다.");
+  } else if (state.watchRunning) {
+    showToast("수동 위치 고정 중 · 감시 GPS 값은 반영하지 않습니다 (GPS 갱신 버튼으로 해제)");
+  }
 }
 
-function openSettings() {
+function openSettings(toWaypoints) {
   document.getElementById("cfgStwOffset").value = state.config.stwOffset;
   document.getElementById("cfgIncheonVsrOn").value = String(state.config.incheonVsrOn);
   document.getElementById("cfgIncheonVsrSog").value = state.config.incheonVsrSog;
@@ -2232,6 +2270,7 @@ function openSettings() {
   document.getElementById("cfgQiongHours").value = state.config.qiongHours;
   renderCurveTable();
   document.getElementById("settingsSheet").classList.add("open");
+  if (toWaypoints === true) document.getElementById("wpSettingsSec").scrollIntoView();
 }
 
 function closeSettings() {
@@ -2278,7 +2317,7 @@ function saveSettings() {
 }
 
 function exportConfigJson() {
-  const txt = JSON.stringify(state.config);
+  const txt = JSON.stringify({ ...state.config, customWps: state.customWps });
   if (navigator.clipboard) {
     navigator.clipboard.writeText(txt).then(() => showToast("설정 JSON이 클립보드에 복사되었습니다."));
   } else {
@@ -2292,7 +2331,9 @@ function importConfigJson() {
   try {
     const parsed = JSON.parse(txt);
     if (!parsed.curve || !Array.isArray(parsed.curve)) throw new Error("형식 오류");
-    state.config = { ...state.config, ...parsed };
+    const { customWps, ...cfg } = parsed;
+    state.config = { ...state.config, ...cfg };
+    if (customWps && typeof customWps === "object") state.customWps = customWps;
     saveState();
     openSettings();
     runSimulation();
