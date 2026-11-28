@@ -1989,7 +1989,7 @@ function renderSpeedTable() {
     const sog = avgSog(r);
     const q = qiongEntryTxt(sim, r);
     return `<div class="speed-row${extraCls}"><span>${label}</span><span>${rpmTxt}</span><span>${fmtDateTz(r.endUtcMs, sim.destTz)}</span><span>${fmtDuration((r.endUtcMs - now) / 3600000)}</span></div>` +
-      `<div class="speed-sub">${note ? note + " · " : ""}조류·감속구간 영향 ${fmtCur(sog - stw)}${q ? " · 경주해협 입구 " + q : ""}</div>`;
+      `<div class="speed-sub">${note ? note + " · " : ""}조류·감속구간 영향 ${fmtCur(sog - stw)} → 평균 SOG ${sog.toFixed(1)}kts${q ? " · 경주해협 입구 " + q : ""}</div>`;
   };
   const rows = SPEED_LIST.map(v => {
     if (v > maxStw + 0.01) {
