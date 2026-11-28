@@ -711,7 +711,7 @@
   <!-- Custom Waypoints -->
   <div class="card" id="wpCard">
     <div class="card-hdr">
-      <span class="card-label">웨이포인트 추가 (이 항로)</span>
+      <span class="card-label">웨이포인트 (입력 순서 = 통과 순서)</span>
       <span class="card-label" id="wpCount" style="color:#38BDF8;"></span>
     </div>
     <div class="wp-list" id="wpList"></div>
@@ -989,12 +989,13 @@ function buildRoute(fromId, toId, cfg) {
   return insertCustomWps(raw, fromId, toId);
 }
 
-// 사용자 웨이포인트: 항로상 추가 거리가 가장 적은 구간에 끼워 넣고, 해당 구간의 속도제한을 이어받음
+// 사용자 웨이포인트: 입력한 순서대로 통과하도록 앞선 웨이포인트 이후 구간에서 우회 거리가 가장 적은 곳에 끼워 넣고, 해당 구간의 속도제한을 이어받음
 function insertCustomWps(raw, fromId, toId) {
   const list = (state.customWps && state.customWps[`${fromId}-${toId}`]) || [];
-  for (const w of list) {
-    let bestI = 0, bestExcess = Infinity;
-    for (let i = 0; i < raw.length - 1; i++) {
+  let minI = 0;
+  list.forEach((w, cidx) => {
+    let bestI = minI, bestExcess = Infinity;
+    for (let i = minI; i < raw.length - 1; i++) {
       const a = raw[i], b = raw[i + 1];
       const excess = haversineNm(a.lat, a.lon, w.lat, w.lon) + haversineNm(w.lat, w.lon, b.lat, b.lon) - haversineNm(a.lat, a.lon, b.lat, b.lon);
       if (excess < bestExcess) { bestExcess = excess; bestI = i; }
@@ -1009,8 +1010,9 @@ function insertCustomWps(raw, fromId, toId) {
       zoneB = { ...b.zone, share: b.zone.share * (1 - r) };
     }
     raw[bestI + 1] = { ...b, zone: zoneB };
-    raw.splice(bestI + 1, 0, { name: w.name, lat: w.lat, lon: w.lon, tz: a.tz, zone: zoneA, isCustom: true });
-  }
+    raw.splice(bestI + 1, 0, { name: w.name, lat: w.lat, lon: w.lon, tz: a.tz, zone: zoneA, isCustom: true, cidx });
+    minI = bestI + 1;
+  });
   return raw;
 }
 
@@ -1341,7 +1343,8 @@ function runSimulation() {
     }
 
     segDetails.push({
-      from: a, to: b, dist, brg, segSog, segHours, curAlong: env.curAlong, zone: b.zone
+      from: a, to: b, dist, brg, segSog, segHours, curAlong: env.curAlong, zone: b.zone,
+      etaUtcMs: curUtcMs, cumNm: totalDistNm
     });
   }
 
@@ -1923,15 +1926,47 @@ function onQiongSlider() {
   runSimulation();
 }
 
+let wpPassedPrev = { key: null, count: 0 };
+
 function renderWpList() {
   const base = `${state.from}-${state.to}`;
   const list = (state.customWps && state.customWps[base]) || [];
-  document.getElementById("wpCount").textContent = list.length ? `${list.length}개` : "";
-  document.getElementById("wpList").innerHTML = list.map((w, i) => `
-    <div class="wp-row">
-      <span>${i + 1}. ${w.name.replace(/[<>&]/g, "")} · ${fmtDms(w.lat, "N", "S")} ${fmtDms(w.lon, "E", "W")}</span>
+  const sim = lastSim;
+  let passedCount = 0, nextMarked = false;
+  const rows = list.map((w, i) => {
+    const j = sim ? sim.route.findIndex(p => p.cidx === i) : -1;
+    const passed = j >= 0 && !sim.proj.useStart && j <= sim.proj.segIdx;
+    let status = "";
+    let color = "";
+    if (passed) {
+      passedCount++;
+      status = "✔ 통과";
+      color = "color:#64748B;";
+    } else if (j >= 0) {
+      const seg = sim.segDetails.find(s => s.to.cidx === i);
+      if (seg) {
+        status = `${seg.cumNm.toFixed(1)} NM · ${fmtDateTz(seg.etaUtcMs, sim.route[j].tz)}`;
+      }
+      if (!nextMarked) {
+        nextMarked = true;
+        status = "▶ 다음 " + status;
+        color = "color:#22D3EE;font-weight:700;";
+      }
+    }
+    return `
+    <div class="wp-row" style="${color}">
+      <span>${i + 1}. ${w.name.replace(/[<>&]/g, "")} · ${fmtDms(w.lat, "N", "S")} ${fmtDms(w.lon, "E", "W")}<br><small>${status}</small></span>
       <button onclick="removeCustomWp(${i})">✕</button>
-    </div>`).join("");
+    </div>`;
+  });
+  document.getElementById("wpCount").textContent = list.length ? `${passedCount}/${list.length} 통과` : "";
+  document.getElementById("wpList").innerHTML = rows.join("");
+
+  const key = routeKeyOf();
+  if (wpPassedPrev.key === key && passedCount > wpPassedPrev.count) {
+    showToast(`📍 ${list[passedCount - 1].name} 통과`);
+  }
+  wpPassedPrev = { key, count: passedCount };
 }
 
 function addCustomWp() {
