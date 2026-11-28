@@ -211,6 +211,18 @@
     padding: 6px 8px;
   }
   .wp-form .mini-btn { grid-column: 1 / -1; }
+  .speed-box { margin-top: 10px; }
+  .speed-row {
+    display: grid;
+    grid-template-columns: 52px 56px 1fr 52px;
+    gap: 4px;
+    font-size: 12px;
+    padding: 4px 0;
+    border-bottom: 1px dashed var(--border);
+    align-items: center;
+  }
+  .speed-row.hdr { color: var(--muted); font-size: 11px; }
+  .speed-row.cur { color: #22D3EE; font-weight: 700; }
   .wp-tbl {
     display: grid;
     grid-template-columns: 18px 1fr 1.25fr 1.25fr 22px 30px;
@@ -723,6 +735,12 @@
       </div>
     </div>
 
+    <!-- 속력별 ETA -->
+    <div class="speed-box">
+      <div class="slider-hdr"><span>속력별 ETA (STW 기준 · 조류 반영)</span></div>
+      <div id="speedTable"></div>
+    </div>
+
     <!-- Target arrival time -> required speed -->
     <div class="target-box">
       <div class="slider-hdr">
@@ -736,15 +754,15 @@
 
     <!-- Active Speed Zones on this route -->
     <div class="zone-list" id="zoneList"></div>
+  </div>
 
-    <!-- Qiongzhou Manual Tide Fine-tune (only shown when route crosses Qiongzhou Strait) -->
-    <div class="slider-wrap" id="qiongSliderWrap" style="display:none;">
-      <div class="slider-hdr">
-        <span>경주해협 현장 조류 보정 (SOG <span id="qTargetTxt">9.8</span> kts · <span id="qHrsTxt">7.0</span>h 고정)</span>
-        <span id="qCurLabel" style="color:#FACC15;">API 자동</span>
-      </div>
-      <input id="qiongCurSlider" type="range" min="-3.0" max="3.0" step="0.1" value="0" oninput="onQiongSlider()" />
+  <!-- Minimal ECDIS Map -->
+  <div class="map-card">
+    <div class="map-hdr">
+      <span id="mapTitle">항로 해도 (터치 시 본선 위치 시뮬레이션)</span>
+      <span id="mapDistTxt">-- NM</span>
     </div>
+    <canvas id="chartCanvas"></canvas>
   </div>
 
   <!-- Background Speed Limit Watchdog (Galaxy Native Foreground Service) -->
@@ -771,20 +789,11 @@
   <!-- Custom Waypoints (등록은 ⚙ 설정창) -->
   <div class="card" id="wpCard">
     <div class="card-hdr">
-      <span class="card-label">웨이포인트 (입력 순서 = 통과 순서)</span>
+      <span class="card-label">웨이포인트</span>
       <span class="card-label" id="wpCount" style="color:#38BDF8;"></span>
     </div>
     <div class="wp-list" id="wpList"></div>
     <button class="mini-btn" style="width:100%;margin-top:8px;" onclick="openSettings(true)">＋ 웨이포인트 등록·수정 (설정)</button>
-  </div>
-
-  <!-- Minimal ECDIS Map -->
-  <div class="map-card">
-    <div class="map-hdr">
-      <span id="mapTitle">항로 해도 (터치 시 본선 위치 시뮬레이션)</span>
-      <span id="mapDistTxt">-- NM</span>
-    </div>
-    <canvas id="chartCanvas"></canvas>
   </div>
 </div>
 
@@ -835,9 +844,8 @@
       <span>경주해협 목표 SOG (10미만)</span>
       <input id="cfgQiongSog" type="number" step="0.1" />
     </div>
-    <div class="form-row">
-      <span>경주해협 고정 통과시간 (시간)</span>
-      <input id="cfgQiongHours" type="number" step="0.1" />
+    <div class="form-row" style="display:block;color:#94A3B8;font-size:11px;">
+      경주해협 구간: 진입 20°10.9'N 111°03.5'E ~ 출구 20°10.6'N 109°52.4'E. 이 구간 거리를 목표 SOG로 통과하는 시간이 자동 계산됩니다.
     </div>
 
     <div class="sec-title" id="wpSettingsSec">3. 웨이포인트 등록 (입력 순서 = 통과 순서)</div>
@@ -930,8 +938,57 @@ const WP = {
   HPH_PS:    { name: "하이퐁 도선점(Hon Dau)", lat: 20.667, lon: 106.820, tz: 7, isPilot: true }
 };
 
+// 경주해협 10kts 미만 구간: 진입·출구 좌표를 항로 위에 투영해 그 사이를 구간으로 지정(항로 형상은 바꾸지 않음)
+const QIONG_GATES = [
+  { lat: 20 + 10.9 / 60, lon: 111 + 3.5 / 60 },
+  { lat: 20 + 10.6 / 60, lon: 109 + 52.4 / 60 }
+];
+
+function locateOnRoute(route, g) {
+  let best = null;
+  for (let i = 0; i < route.length - 1; i++) {
+    const a = route[i], b = route[i + 1];
+    const kx = Math.cos(g.lat * RAD);
+    const abx = (b.lon - a.lon) * kx, aby = b.lat - a.lat;
+    const l2 = abx * abx + aby * aby;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, (((g.lon - a.lon) * kx) * abx + (g.lat - a.lat) * aby) / l2)) : 0;
+    const lat = a.lat + t * (b.lat - a.lat), lon = a.lon + t * (b.lon - a.lon);
+    const d = haversineNm(g.lat, g.lon, lat, lon);
+    if (!best || d < best.d) best = { i, t, lat, lon, d };
+  }
+  return best;
+}
+
+function applyQiongGates(route0, cfg) {
+  const route = route0.map(p => ({ ...p, zone: p.zone && p.zone.type === "qiongzhou" ? null : p.zone }));
+  if (route.length < 2) return route;
+  const locs = QIONG_GATES.map(g => locateOnRoute(route, g));
+  if (locs.some(l => l.d > 25)) return route;
+  const zone = { id: "qiong", name: "경주해협 10kts 미만", limit: cfg.qiongSog, type: "qiongzhou" };
+  const [first, second] = locs[0].i + locs[0].t <= locs[1].i + locs[1].t ? locs : [locs[1], locs[0]];
+  // 뒤쪽 지점부터 삽입해 앞쪽 인덱스가 밀리지 않게 함
+  const place = (l) => {
+    const a = route[l.i], b = route[l.i + 1];
+    if (haversineNm(a.lat, a.lon, l.lat, l.lon) < 0.05) return a;
+    if (haversineNm(b.lat, b.lon, l.lat, l.lon) < 0.05) return b;
+    const p = { name: "경주해협 경계", lat: l.lat, lon: l.lon, tz: b.tz, zone: b.zone, isGate: true };
+    route.splice(l.i + 1, 0, p);
+    return p;
+  };
+  const pSecond = place(second);
+  const pFirst = place(first);
+  const iFirst = route.indexOf(pFirst), iSecond = route.indexOf(pSecond);
+  if (iFirst < 0 || iSecond <= iFirst) return route;
+  for (let k = iFirst + 1; k <= iSecond; k++) route[k].zone = zone;
+  return route;
+}
+
 // Build dynamic route waypoints & speed-zone segments for ANY (origin, dest) pair
 function buildRoute(fromId, toId, cfg) {
+  return applyQiongGates(buildRouteBase(fromId, toId, cfg), cfg);
+}
+
+function buildRouteBase(fromId, toId, cfg) {
   if (fromId === toId) return [];
   const raw = [];
   const add = (wp, segZone) => raw.push({ ...wp, zone: segZone || null });
@@ -1413,10 +1470,7 @@ function simulateRoute(route, proj, startLat, startLon, baseStw, startUtcMs, sto
     const isQiong = b.zone && b.zone.type === "qiongzhou";
     const capEst = b.zone && b.zone.type === "cap" ? (Number(b.zone.limit) || 11.8) : Infinity;
     let hEst = dist / Math.max(3.0, baseStw);
-    if (isQiong) {
-      const full = haversineNm(route[i].lat, route[i].lon, b.lat, b.lon);
-      hEst = (Number(state.config.qiongHours) || 7.0) * (b.zone.share || 0.5) * Math.min(1, full > 0.1 ? dist / full : 1);
-    }
+    if (isQiong) hEst = dist / Math.max(5.0, Number(state.config.qiongSog) || 9.8);
     let env = envSample(route, i, curUtcMs, hEst, brg);
     if (!isQiong) {
       for (let k = 0; k < 2; k++) {
@@ -1434,12 +1488,10 @@ function simulateRoute(route, proj, startLat, startLon, baseStw, startUtcMs, sto
       qiongApiCurSum += env.curAlong;
       qiongApiCurCnt++;
 
-      const effectiveCur = (state.qiongManualCur !== null) ? state.qiongManualCur : env.curAlong;
+      const effectiveCur = env.curAlong;
       const targetSog = Math.max(5.0, Number(state.config.qiongSog) || 9.8);
-      // Fixed duration share when full segment, or proportional if currently inside strait
-      const fullSegDist = haversineNm(route[i].lat, route[i].lon, b.lat, b.lon);
-      const frac = Math.min(1, fullSegDist > 0.1 ? dist / fullSegDist : 1);
-      segHours = (Number(state.config.qiongHours) || 7.0) * (b.zone.share || 0.5) * frac;
+      // 진입·출구 좌표 사이 거리를 목표 SOG로 통과하는 시간
+      segHours = dist / targetSog;
       segSog = targetSog;
       const neededStw = Math.max(3.0, targetSog - effectiveCur + Math.max(0, env.weatherLoss * 0.5));
       recRpm = Math.round(stwToRpm(neededStw));
@@ -1897,7 +1949,7 @@ function renderAll() {
   const zWrap = document.getElementById("zoneList");
   zWrap.innerHTML = lastSim.zoneReports.map(z => {
     const cSign = z.cur >= 0 ? "+" : "";
-    const timeTxt = z.type === "qiongzhou" ? `${z.hours.toFixed(1)}h 고정` : `${(z.hours * 60).toFixed(0)}분`;
+    const timeTxt = `${(z.hours * 60).toFixed(0)}분`;
     return `
       <div class="zone-row">
         <div>
@@ -1908,27 +1960,25 @@ function renderAll() {
       </div>`;
   }).join("");
 
-  // Qiongzhou fine-tune slider visibility
-  const qWrap = document.getElementById("qiongSliderWrap");
-  if (lastSim.hasQiongzhou) {
-    qWrap.style.display = "block";
-    document.getElementById("qTargetTxt").textContent = Number(state.config.qiongSog).toFixed(1);
-    document.getElementById("qHrsTxt").textContent = Number(state.config.qiongHours).toFixed(1);
-    const lbl = document.getElementById("qCurLabel");
-    if (state.qiongManualCur === null) {
-      lbl.textContent = `API 자동 (${lastSim.qiongApiCur >= 0 ? "+" : ""}${lastSim.qiongApiCur.toFixed(1)} kts)`;
-      document.getElementById("qiongCurSlider").value = lastSim.qiongApiCur.toFixed(1);
-    } else {
-      const s = state.qiongManualCur >= 0 ? "+" : "";
-      lbl.textContent = `수동 ${s}${state.qiongManualCur.toFixed(1)} kts (${state.qiongManualCur >= 0 ? "순조" : "역조"})`;
-    }
-  } else {
-    qWrap.style.display = "none";
-  }
-
   document.getElementById("mapDistTxt").textContent = `잔여 ${lastSim.totalDistNm.toFixed(1)} NM`;
+  renderSpeedTable();
   renderTarget();
   drawMap();
+}
+
+const SPEED_LIST = [13.5, 14, 14.5, 15, 15.5, 16];
+
+function renderSpeedTable() {
+  const el = document.getElementById("speedTable");
+  const sim = lastSim;
+  if (!sim || sim.route.length < 2) { el.innerHTML = ""; return; }
+  const now = Date.now();
+  const rows = SPEED_LIST.map(v => {
+    const r = simulateRoute(sim.route, sim.proj, sim.startLat, sim.startLon, v, now, sim.route.length - 1);
+    const cur = Math.abs(v - sim.baseStw) < 0.25 ? " cur" : "";
+    return `<div class="speed-row${cur}"><span>${v.toFixed(1)} kts</span><span>${Math.round(stwToRpm(v))} RPM</span><span>${fmtDateTz(r.endUtcMs, sim.destTz)}</span><span>${fmtDuration((r.endUtcMs - now) / 3600000)}</span></div>`;
+  });
+  el.innerHTML = `<div class="speed-row hdr"><span>속력</span><span>RPM</span><span>도착 ETA</span><span>소요</span></div>` + rows.join("");
 }
 
 // =========================================================
@@ -2079,7 +2129,6 @@ document.getElementById("chartCanvas").addEventListener("click", (ev) => {
 function selectRoute(fromId, toId) {
   state.from = fromId;
   state.to = toId;
-  state.qiongManualCur = null;
   state.pos = { lat: PORTS[fromId].lat, lon: PORTS[fromId].lon, sog: null, source: "출항지" };
   saveState();
   runSimulation();
@@ -2215,46 +2264,42 @@ function onRpmChange() {
   }
 }
 
-function onQiongSlider() {
-  state.qiongManualCur = Number(document.getElementById("qiongCurSlider").value);
-  saveState();
-  runSimulation();
-}
-
 let wpPassedPrev = { key: null, count: 0 };
 
 function renderWpList() {
   const list = wpListFor(state.from, state.to);
   const sim = lastSim;
-  let passedCount = 0, nextMarked = false;
+  let passedCount = 0, nextIdx = -1;
   const etaTxt = [];
-  const rows = list.map((w, i) => {
+  const vRows = [];
+  list.forEach((w, i) => {
     const j = sim ? sim.route.findIndex(p => p.cidx === i) : -1;
     const passed = j >= 0 && !sim.proj.useStart && j <= sim.proj.segIdx;
-    let color = "";
     let right = "";
     if (passed) {
       passedCount++;
-      color = "color:#64748B;";
       right = "✔ 통과";
     } else if (j >= 0) {
+      if (nextIdx < 0) nextIdx = i;
       const seg = sim.segDetails.find(s => s.to.cidx === i);
-      if (!nextMarked) {
-        nextMarked = true;
-        color = "color:#22D3EE;font-weight:700;";
-        right = "▶ 다음<br>";
+      if (w.eta && seg) {
+        right = `${seg.cumNm.toFixed(1)} NM · ${fmtDateTz(seg.etaUtcMs, sim.route[j].tz)}`;
+        vRows.push(`<div class="wp-row"><span>${i + 1}. ${escHtml(w.name)} <b style="color:#22D3EE">V</b></span><span style="font-size:11px;">${right}</span></div>`);
       }
-      if (w.eta && seg) right += `${seg.cumNm.toFixed(1)} NM<br>${fmtDateTz(seg.etaUtcMs, sim.route[j].tz)}`;
     }
-    etaTxt[i] = right.replace(/<br>/g, " ").replace(/^▶ 다음\s*/, "").trim();
-    return `
-    <div class="wp-row" style="${color}">
-      <span>${i + 1}. ${escHtml(w.name)}${w.eta ? " <b style='color:#22D3EE'>V</b>" : ""}<br><small>${fmtDms(w.lat, "N", "S")} ${fmtDms(w.lon, "E", "W")}</small></span>
-      <span style="text-align:right;font-size:11px;">${right}</span>
-    </div>`;
+    etaTxt[i] = right;
   });
   document.getElementById("wpCount").textContent = list.length ? `${passedCount}/${list.length} 통과` : "";
-  document.getElementById("wpList").innerHTML = list.length ? rows.join("") : `<div style="font-size:12px;color:#94A3B8;">등록된 웨이포인트 없음</div>`;
+  let html = `<div style="font-size:12px;color:#94A3B8;">등록된 웨이포인트 없음</div>`;
+  if (list.length) {
+    const seg = nextIdx >= 0 && sim ? sim.segDetails.find(s => s.to.cidx === nextIdx) : null;
+    html = nextIdx >= 0
+      ? `<div style="font-size:15px;font-weight:700;color:#22D3EE;">현재 WP ${passedCount} 통과 → 다음 WP ${nextIdx + 1}${seg ? ` · ${seg.cumNm.toFixed(1)} NM` : ""}</div>
+         <div style="font-size:12px;color:#94A3B8;">${escHtml(list[nextIdx].name)} · ${fmtDms(list[nextIdx].lat, "N", "S")} ${fmtDms(list[nextIdx].lon, "E", "W")}</div>`
+      : `<div style="font-size:15px;font-weight:700;color:#64748B;">웨이포인트 ${list.length}개 모두 통과</div>`;
+    html += vRows.join("");
+  }
+  document.getElementById("wpList").innerHTML = html;
   list.forEach((w, i) => {
     const el = document.getElementById("wpEta" + i);
     if (el) el.textContent = w.eta ? (etaTxt[i] || "-") : (etaTxt[i] === "✔ 통과" ? "✔ 통과" : "");
@@ -2428,7 +2473,6 @@ function openSettings(toWaypoints) {
   document.getElementById("cfgIncheonInnerSog").value = state.config.incheonInnerSog;
   document.getElementById("cfgPyeongtaekInnerSog").value = state.config.pyeongtaekInnerSog;
   document.getElementById("cfgQiongSog").value = state.config.qiongSog;
-  document.getElementById("cfgQiongHours").value = state.config.qiongHours;
   renderCurveTable();
   document.getElementById("settingsSheet").classList.add("open");
   renderWpSettingsList();
@@ -2471,7 +2515,6 @@ function saveSettings() {
   state.config.incheonInnerSog = Number(document.getElementById("cfgIncheonInnerSog").value) || 7.8;
   state.config.pyeongtaekInnerSog = Number(document.getElementById("cfgPyeongtaekInnerSog").value) || 7.8;
   state.config.qiongSog = Number(document.getElementById("cfgQiongSog").value) || 9.8;
-  state.config.qiongHours = Number(document.getElementById("cfgQiongHours").value) || 7.0;
 
   saveState();
   closeSettings();
