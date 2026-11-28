@@ -221,6 +221,7 @@
     border-bottom: 1px dashed var(--border);
     align-items: center;
   }
+  .speed-sub { font-size: 11px; color: #FACC15; padding: 0 0 3px; }
   .speed-row.hdr { color: var(--muted); font-size: 11px; }
   .speed-row.cur { color: #22D3EE; font-weight: 700; }
   .wp-tbl {
@@ -1987,9 +1988,23 @@ function renderSpeedTable() {
     const stw = (lo + hi) / 2;
     r = run(stw);
     const cur = Math.abs(v - curSog) < 0.25 ? " cur" : "";
-    return `<div class="speed-row${cur}"><span>${v.toFixed(1)} kts</span><span>${Math.round(stwToRpm(stw))} RPM</span><span>${fmtDateTz(r.endUtcMs, sim.destTz)}</span><span>${fmtDuration((r.endUtcMs - now) / 3600000)}</span></div>`;
+    const q = qiongEntryTxt(sim, r);
+    return `<div class="speed-row${cur}"><span>${v.toFixed(1)} kts</span><span>${Math.round(stwToRpm(stw))} RPM</span><span>${fmtDateTz(r.endUtcMs, sim.destTz)}</span><span>${fmtDuration((r.endUtcMs - now) / 3600000)}</span></div>` +
+      (q ? `<div class="speed-sub">경주해협 입구 ${q}</div>` : "");
   });
-  el.innerHTML = `<div class="speed-row hdr"><span>속력</span><span>RPM</span><span>도착 ETA</span><span>소요</span></div>` + rows.join("");
+  const q0 = qiongEntryTxt(sim, sim);
+  el.innerHTML = (q0 ? `<div class="speed-sub" style="color:#FACC15;font-size:13px;">경주해협 입구 ETA(현재 속력): ${q0}</div>` : "") +
+    `<div class="speed-row hdr"><span>속력</span><span>RPM</span><span>도착 ETA</span><span>소요</span></div>` + rows.join("");
+}
+
+// 경주해협 구간(첫 qiongzhou 구간의 시작점) 통과 ETA
+function qiongEntryTxt(sim, r) {
+  const route = sim.route;
+  const k = route.findIndex((p, i) => i + 1 < route.length && route[i + 1].zone && route[i + 1].zone.type === "qiongzhou" && !(p.zone && p.zone.type === "qiongzhou"));
+  if (k < 0) return "";
+  if (k <= sim.proj.segIdx) return "통과";
+  const seg = r.segDetails.find(s => s.to === route[k]);
+  return seg ? fmtDateTz(seg.etaUtcMs, route[k].tz) : "";
 }
 
 // =========================================================
