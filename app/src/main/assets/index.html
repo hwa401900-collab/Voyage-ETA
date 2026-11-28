@@ -195,6 +195,37 @@
     gap: 6px;
   }
   .manual-pos-box.open { display: grid; }
+  .wp-form {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .wp-form input {
+    width: 100%;
+    background: #08101C;
+    border: 1px solid #2A456B;
+    border-radius: 7px;
+    color: var(--text);
+    font-size: 12px;
+    padding: 6px 8px;
+  }
+  .wp-form .mini-btn { grid-column: 1 / -1; }
+  .wp-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    padding: 5px 0;
+    border-bottom: 1px dashed var(--border);
+  }
+  .wp-row button {
+    background: none;
+    border: none;
+    color: #F87171;
+    font-size: 14px;
+    padding: 2px 8px;
+  }
   .manual-pos-box input {
     width: 100%;
     background: #08101C;
@@ -677,6 +708,21 @@
     </div>
   </div>
 
+  <!-- Custom Waypoints -->
+  <div class="card" id="wpCard">
+    <div class="card-hdr">
+      <span class="card-label">웨이포인트 추가 (이 항로)</span>
+      <span class="card-label" id="wpCount" style="color:#38BDF8;"></span>
+    </div>
+    <div class="wp-list" id="wpList"></div>
+    <div class="wp-form">
+      <input id="wpName" type="text" autocomplete="off" placeholder="이름 (선택)" />
+      <input id="wpLat" type="text" autocomplete="off" placeholder="위도 예: 33°10.0'N" />
+      <input id="wpLon" type="text" autocomplete="off" placeholder="경도 예: 125°30.0'E" />
+      <button class="mini-btn" onclick="addCustomWp()">추가</button>
+    </div>
+  </div>
+
   <!-- Minimal ECDIS Map -->
   <div class="map-card">
     <div class="map-hdr">
@@ -940,7 +986,38 @@ function buildRoute(fromId, toId, cfg) {
     add(WP.KR_SW, null);
     appendKoreaArrival(raw, toId, cfg);
   }
+  return insertCustomWps(raw, fromId, toId);
+}
+
+// 사용자 웨이포인트: 항로상 추가 거리가 가장 적은 구간에 끼워 넣고, 해당 구간의 속도제한을 이어받음
+function insertCustomWps(raw, fromId, toId) {
+  const list = (state.customWps && state.customWps[`${fromId}-${toId}`]) || [];
+  for (const w of list) {
+    let bestI = 0, bestExcess = Infinity;
+    for (let i = 0; i < raw.length - 1; i++) {
+      const a = raw[i], b = raw[i + 1];
+      const excess = haversineNm(a.lat, a.lon, w.lat, w.lon) + haversineNm(w.lat, w.lon, b.lat, b.lon) - haversineNm(a.lat, a.lon, b.lat, b.lon);
+      if (excess < bestExcess) { bestExcess = excess; bestI = i; }
+    }
+    const a = raw[bestI], b = raw[bestI + 1];
+    let zoneA = b.zone, zoneB = b.zone;
+    if (b.zone && b.zone.type === "qiongzhou") {
+      const d1 = haversineNm(a.lat, a.lon, w.lat, w.lon);
+      const d2 = haversineNm(w.lat, w.lon, b.lat, b.lon);
+      const r = d1 + d2 > 0 ? d1 / (d1 + d2) : 0.5;
+      zoneA = { ...b.zone, share: b.zone.share * r };
+      zoneB = { ...b.zone, share: b.zone.share * (1 - r) };
+    }
+    raw[bestI + 1] = { ...b, zone: zoneB };
+    raw.splice(bestI + 1, 0, { name: w.name, lat: w.lat, lon: w.lon, tz: a.tz, zone: zoneA, isCustom: true });
+  }
   return raw;
+}
+
+function routeKeyOf() {
+  const base = `${state.from}-${state.to}`;
+  const list = (state.customWps && state.customWps[base]) || [];
+  return list.length ? `${base}|${list.map(w => `${w.lat.toFixed(4)},${w.lon.toFixed(4)}`).join(";")}` : base;
 }
 
 function appendKoreaArrival(raw, toId, cfg) {
@@ -989,6 +1066,7 @@ function defaultState() {
       qiongHours: 7.0
     },
     qiongManualCur: null, // null = use API auto, number = manual override
+    customWps: {},        // { "PTK-HPH": [{ name, lat, lon }] }
     weatherCache: null,   // { routeKey, fetchedAtMs, bytes, points: [...] }
     totalBytes: 0,
     watchLimit: 9.8,
@@ -1114,7 +1192,7 @@ function projectPositionOnRoute(route, pos) {
 // Lookup hourly weather vector for waypoint index at given UTC timestamp
 function getEnvAt(wpIdx, utcMs, courseDeg) {
   const cache = state.weatherCache;
-  const routeKey = `${state.from}-${state.to}`;
+  const routeKey = routeKeyOf();
   if (!cache || cache.routeKey !== routeKey || !cache.points || !cache.points[wpIdx]) {
     return { curAlong: 0, weatherLoss: 0, waveH: 0, windKn: 0, hasApi: false };
   }
@@ -1233,16 +1311,22 @@ function runSimulation() {
       }
       const neededStw = Math.max(3.0, capSog - env.curAlong + Math.max(0, env.weatherLoss * 0.5));
       recRpm = Math.round(stwToRpm(neededStw));
-      zoneReports.push({
-        type: "cap",
-        name: b.zone.name,
-        limit: capSog,
-        hours: segHours,
-        dist,
-        recRpm,
-        cur: env.curAlong,
-        entryUtcMs: curUtcMs
-      });
+      const prev = zoneReports[zoneReports.length - 1];
+      if (prev && prev.type === "cap" && prev.name === b.zone.name) {
+        prev.hours += segHours;
+        prev.dist += dist;
+      } else {
+        zoneReports.push({
+          type: "cap",
+          name: b.zone.name,
+          limit: capSog,
+          hours: segHours,
+          dist,
+          recRpm,
+          cur: env.curAlong,
+          entryUtcMs: curUtcMs
+        });
+      }
     }
 
     totalDistNm += dist;
@@ -1326,7 +1410,7 @@ async function fetchOpenMeteoBatch(route) {
   });
 
   state.weatherCache = {
-    routeKey: `${state.from}-${state.to}`,
+    routeKey: routeKeyOf(),
     fetchedAtMs: Date.now(),
     bytes,
     points
@@ -1361,7 +1445,7 @@ async function refreshGpsAndWeather(forceWeather) {
 
   // 2) Fetch Open-Meteo only if forced, route changed, or cache > 6 hours old
   const route = buildRoute(state.from, state.to, state.config);
-  const routeKey = `${state.from}-${state.to}`;
+  const routeKey = routeKeyOf();
   const cache = state.weatherCache;
   const ageHours = cache ? (Date.now() - cache.fetchedAtMs) / 3600_000 : 999;
 
@@ -1567,6 +1651,7 @@ function renderWatchCard() {
 function renderAll() {
   renderPresetsAndDropdowns();
   renderWatchCard();
+  renderWpList();
 
   document.getElementById("rpmInput").value = state.rpm;
   const kb = ((state.totalBytes || 0) / 1024).toFixed(0);
@@ -1593,7 +1678,7 @@ function renderAll() {
 
   // Weather age
   const cache = state.weatherCache;
-  const routeKey = `${state.from}-${state.to}`;
+  const routeKey = routeKeyOf();
   const wAgeEl = document.getElementById("weatherAge");
   if (cache && cache.routeKey === routeKey) {
     const mins = Math.round((Date.now() - cache.fetchedAtMs) / 60000);
@@ -1756,6 +1841,13 @@ function drawMap() {
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
   }
 
+  for (const pt of r) {
+    if (!pt.isCustom) continue;
+    const p = toXY(pt.lat, pt.lon);
+    ctx.fillStyle = "#F472B6";
+    ctx.beginPath(); ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2); ctx.fill();
+  }
+
   // Port labels (Origin & Dest)
   const drawPortPin = (pt, label, color) => {
     const p = toXY(pt.lat, pt.lon);
@@ -1827,6 +1919,43 @@ function onRpmChange() {
 
 function onQiongSlider() {
   state.qiongManualCur = Number(document.getElementById("qiongCurSlider").value);
+  saveState();
+  runSimulation();
+}
+
+function renderWpList() {
+  const base = `${state.from}-${state.to}`;
+  const list = (state.customWps && state.customWps[base]) || [];
+  document.getElementById("wpCount").textContent = list.length ? `${list.length}개` : "";
+  document.getElementById("wpList").innerHTML = list.map((w, i) => `
+    <div class="wp-row">
+      <span>${i + 1}. ${w.name.replace(/[<>&]/g, "")} · ${fmtDms(w.lat, "N", "S")} ${fmtDms(w.lon, "E", "W")}</span>
+      <button onclick="removeCustomWp(${i})">✕</button>
+    </div>`).join("");
+}
+
+function addCustomWp() {
+  const lat = parseCoord(document.getElementById("wpLat").value, /S|남/);
+  const lon = parseCoord(document.getElementById("wpLon").value, /W|서/);
+  if (isNaN(lat) || isNaN(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+    showToast("올바른 위도·경도를 입력하세요.");
+    return;
+  }
+  const base = `${state.from}-${state.to}`;
+  const list = (state.customWps[base] = state.customWps[base] || []);
+  const name = document.getElementById("wpName").value.trim() || `WP${list.length + 1}`;
+  list.push({ name, lat, lon });
+  ["wpName", "wpLat", "wpLon"].forEach(id => { document.getElementById(id).value = ""; });
+  saveState();
+  runSimulation();
+  showToast("웨이포인트 추가됨. 해류·바람은 갱신 버튼으로 다시 받아야 반영됩니다.");
+}
+
+function removeCustomWp(i) {
+  const base = `${state.from}-${state.to}`;
+  const list = state.customWps[base] || [];
+  list.splice(i, 1);
+  if (!list.length) delete state.customWps[base];
   saveState();
   runSimulation();
 }
