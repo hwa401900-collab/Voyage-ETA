@@ -322,7 +322,7 @@
 
   /* Speed zone breakdown pill list */
   .target-box { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); }
-  .target-box input {
+  .target-box input, .target-box select {
     width: 100%;
     background: #08101C;
     border: 1px solid #2A456B;
@@ -691,9 +691,10 @@
     <!-- Target arrival time -> required speed -->
     <div class="target-box">
       <div class="slider-hdr">
-        <span>차항 도착 목표 (현지시각 GMT<span id="targetTzTxt">+9</span>)</span>
+        <span>목표 도착 (현지시각 GMT<span id="targetTzTxt">+9</span>)</span>
         <button class="tiny-btn" onclick="clearTargetEta()">해제</button>
       </div>
+      <select id="targetPtSel" onchange="onTargetEtaChange()"></select>
       <input id="targetEtaInput" type="datetime-local" onchange="onTargetEtaChange()" />
       <div id="targetResult" class="target-result"></div>
     </div>
@@ -1266,16 +1267,20 @@ function getEnvAt(wpIdx, utcMs, courseDeg) {
 // =========================================================
 let lastSim = null;
 
-function runSimulation() {
-  const route = buildRoute(state.from, state.to, state.config);
-  if (route.length < 2) return;
+// 구간 시작·중점·끝 3지점의 예보를 각 지점 통과 예상 시각 기준으로 샘플링해 Simpson(1:4:1) 가중 평균
+function envSample(route, i, tStartMs, hoursEst, brg) {
+  const n = route.length;
+  const e0 = getEnvAt(i, tStartMs, brg);
+  const e1 = getEnvAt(i + 1, tStartMs + hoursEst * 3600_000, brg);
+  let eM = getEnvAt(n + i, tStartMs + hoursEst * 1800_000, brg);
+  if (!eM.hasApi) eM = e1;
+  const mix = (k) => (e0[k] + 4 * eM[k] + e1[k]) / 6;
+  return { curAlong: mix("curAlong"), weatherLoss: mix("weatherLoss"), waveH: mix("waveH"), windKn: mix("windKn"), hasApi: e1.hasApi };
+}
 
-  const proj = projectPositionOnRoute(route, state.pos);
-  const startLat = proj.useStart ? route[0].lat : state.pos.lat;
-  const startLon = proj.useStart ? route[0].lon : state.pos.lon;
-
-  const baseStw = rpmToStw(state.rpm);
-  let curUtcMs = Date.now();
+// route[0..stopIdx] 구간을 baseStw(STW)로 시뮬레이션. 각 구간은 통과 예상 시각·위치의 조류/바람 반영
+function simulateRoute(route, proj, startLat, startLon, baseStw, startUtcMs, stopIdx) {
+  let curUtcMs = startUtcMs;
   let totalDistNm = 0;
   let totalHours = 0;
   let weightedEnv = 0;
@@ -1288,12 +1293,25 @@ function runSimulation() {
   const zoneReports = [];
   const segDetails = [];
 
-  for (let i = proj.segIdx; i < route.length - 1; i++) {
+  for (let i = proj.segIdx; i < stopIdx; i++) {
     const a = (i === proj.segIdx) ? { lat: startLat, lon: startLon, tz: route[i].tz, name: "현재 위치" } : route[i];
     const b = route[i + 1];
     const dist = haversineNm(a.lat, a.lon, b.lat, b.lon);
     const brg = bearingDeg(a.lat, a.lon, b.lat, b.lon);
-    const env = getEnvAt(i + 1, curUtcMs, brg);
+    const isQiong = b.zone && b.zone.type === "qiongzhou";
+    const capEst = b.zone && b.zone.type === "cap" ? (Number(b.zone.limit) || 11.8) : Infinity;
+    let hEst = dist / Math.max(3.0, baseStw);
+    if (isQiong) {
+      const full = haversineNm(route[i].lat, route[i].lon, b.lat, b.lon);
+      hEst = (Number(state.config.qiongHours) || 7.0) * (b.zone.share || 0.5) * Math.min(1, full > 0.1 ? dist / full : 1);
+    }
+    let env = envSample(route, i, curUtcMs, hEst, brg);
+    if (!isQiong) {
+      for (let k = 0; k < 2; k++) {
+        hEst = dist / Math.min(capEst, Math.max(3.0, baseStw + env.curAlong - env.weatherLoss));
+        env = envSample(route, i, curUtcMs, hEst, brg);
+      }
+    }
 
     let segSog = Math.max(3.0, baseStw + env.curAlong - env.weatherLoss);
     let segHours = dist / segSog;
@@ -1373,18 +1391,36 @@ function runSimulation() {
     });
   }
 
-  const destTz = PORTS[state.to].tz;
-  const startTz = route[proj.segIdx].tz;
-  const avgSog = totalHours > 0 ? totalDistNm / totalHours : baseStw;
-  const avgEnv = totalDistNm > 0 ? weightedEnv / totalDistNm : 0;
-
-  lastSim = {
-    route, proj, startLat, startLon,
-    baseStw, totalDistNm, totalHours, avgSog, avgEnv,
-    etaUtcMs: curUtcMs, destTz, startTz,
+  return {
+    totalDistNm, totalHours, weightedEnv, endUtcMs: curUtcMs,
     pilotEtaUtcMs, pilotTz, pilotName,
     zoneReports, segDetails, hasQiongzhou,
     qiongApiCur: qiongApiCurCnt > 0 ? qiongApiCurSum / qiongApiCurCnt : 0
+  };
+}
+
+function runSimulation() {
+  const route = buildRoute(state.from, state.to, state.config);
+  if (route.length < 2) return;
+
+  const proj = projectPositionOnRoute(route, state.pos);
+  const startLat = proj.useStart ? route[0].lat : state.pos.lat;
+  const startLon = proj.useStart ? route[0].lon : state.pos.lon;
+  const baseStw = rpmToStw(state.rpm);
+
+  const s = simulateRoute(route, proj, startLat, startLon, baseStw, Date.now(), route.length - 1);
+  const destTz = PORTS[state.to].tz;
+  const startTz = route[proj.segIdx].tz;
+  const avgSog = s.totalHours > 0 ? s.totalDistNm / s.totalHours : baseStw;
+  const avgEnv = s.totalDistNm > 0 ? s.weightedEnv / s.totalDistNm : 0;
+
+  lastSim = {
+    route, proj, startLat, startLon,
+    baseStw, totalDistNm: s.totalDistNm, totalHours: s.totalHours, avgSog, avgEnv,
+    etaUtcMs: s.endUtcMs, destTz, startTz,
+    pilotEtaUtcMs: s.pilotEtaUtcMs, pilotTz: s.pilotTz, pilotName: s.pilotName,
+    zoneReports: s.zoneReports, segDetails: s.segDetails, hasQiongzhou: s.hasQiongzhou,
+    qiongApiCur: s.qiongApiCur
   };
 
   renderAll();
@@ -1393,9 +1429,19 @@ function runSimulation() {
 // =========================================================
 // 5. REAL OPEN-METEO MARINE + FORECAST BATCH API (ON-DEMAND ONLY)
 // =========================================================
+// 각 웨이포인트 + 각 구간 중점 (인덱스: 웨이포인트 i, 구간 i 중점은 route.length + i)
+function samplePoints(route) {
+  const mids = [];
+  for (let i = 0; i < route.length - 1; i++) {
+    mids.push({ lat: (route[i].lat + route[i + 1].lat) / 2, lon: (route[i].lon + route[i + 1].lon) / 2 });
+  }
+  return [...route, ...mids];
+}
+
 async function fetchOpenMeteoBatch(route) {
-  const lats = route.map(w => w.lat.toFixed(4)).join(",");
-  const lons = route.map(w => w.lon.toFixed(4)).join(",");
+  const pts = samplePoints(route);
+  const lats = pts.map(w => w.lat.toFixed(4)).join(",");
+  const lons = pts.map(w => w.lon.toFixed(4)).join(",");
 
   const marineUrl = `https://marine-api.open-meteo.com/v1/marine?latitude=${lats}&longitude=${lons}&hourly=wave_height,wave_direction,ocean_current_velocity,ocean_current_direction&forecast_days=7&timezone=UTC`;
   const windUrl   = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}&hourly=wind_speed_10m,wind_direction_10m&wind_speed_unit=kn&forecast_days=7&timezone=UTC`;
@@ -1412,7 +1458,7 @@ async function fetchOpenMeteoBatch(route) {
   const mArr = Array.isArray(mJson) ? mJson : [mJson];
   const wArr = Array.isArray(wJson) ? wJson : [wJson];
 
-  const points = route.map((_, idx) => {
+  const points = pts.map((_, idx) => {
     const m = mArr[idx] || {};
     const w = wArr[idx] || {};
     const mh = m.hourly || {};
@@ -1944,21 +1990,18 @@ function targetUtcMs(str, tz) {
   return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - tz * 3600_000;
 }
 
-// 제한구간(캡·경주해협 고정시간)을 반영해 목표시각에 맞추는 순항 SOG를 이분법으로 산출
-function solveCruiseSog(segs, availH) {
-  const fixedH = segs.reduce((s, g) => s + (g.zone && g.zone.type === "qiongzhou" ? g.segHours : 0), 0);
-  const timeAt = (v) => fixedH + segs.reduce((s, g) => {
-    if (g.zone && g.zone.type === "qiongzhou") return s;
-    const cap = g.zone && g.zone.type === "cap" ? Number(g.zone.limit) : Infinity;
-    return s + g.dist / Math.min(v, cap);
-  }, 0);
-  if (availH <= fixedH || timeAt(40) > availH) return null;
-  let lo = 1, hi = 40;
-  for (let i = 0; i < 60; i++) {
+// 목표 지점(stopIdx)에 목표 시각 도착하도록 STW를 이분법으로 산출 (구간별 통과시각 조류·제한구간 반영)
+function solveStwForTarget(sim, stopIdx, tgtUtcMs) {
+  const t0 = Date.now();
+  const run = (stw) => simulateRoute(sim.route, sim.proj, sim.startLat, sim.startLon, stw, t0, stopIdx);
+  if (run(40).endUtcMs > tgtUtcMs) return { status: "impossible" };
+  if (run(2).endUtcMs < tgtUtcMs) return { status: "tooSlow", result: run(2), stw: 2 };
+  let lo = 2, hi = 40;
+  for (let i = 0; i < 40; i++) {
     const mid = (lo + hi) / 2;
-    if (timeAt(mid) > availH) lo = mid; else hi = mid;
+    if (run(mid).endUtcMs > tgtUtcMs) lo = mid; else hi = mid;
   }
-  return hi;
+  return { status: "ok", stw: hi, result: run(hi) };
 }
 
 function fmtHm(h) {
@@ -1966,38 +2009,65 @@ function fmtHm(h) {
   return `${Math.floor(m / 60)}시간 ${String(m % 60).padStart(2, "0")}분`;
 }
 
+function getTarget() {
+  const base = `${state.from}-${state.to}`;
+  const v = state.targetEtas && state.targetEtas[base];
+  if (!v) return { pt: "dest", t: "" };
+  return typeof v === "string" ? { pt: "dest", t: v } : v;
+}
+
 function renderTarget() {
   const sim = lastSim;
-  const base = `${state.from}-${state.to}`;
-  const str = (state.targetEtas && state.targetEtas[base]) || "";
+  const tg = getTarget();
   const input = document.getElementById("targetEtaInput");
+  const sel = document.getElementById("targetPtSel");
   const out = document.getElementById("targetResult");
-  document.getElementById("targetTzTxt").textContent = (sim.destTz >= 0 ? "+" : "") + sim.destTz;
-  if (document.activeElement !== input) input.value = str;
-  const tgt = targetUtcMs(str, sim.destTz);
-  if (tgt === null) { out.innerHTML = ""; return; }
+
+  // 목표 지점 선택: 도착항 + 아직 통과하지 않은 웨이포인트
+  const list = (state.customWps && state.customWps[`${state.from}-${state.to}`]) || [];
+  const opts = [`<option value="dest">도착항 (${PORTS[state.to].name})</option>`];
+  list.forEach((w, i) => {
+    const j = sim.route.findIndex(p => p.cidx === i);
+    if (j > sim.proj.segIdx) opts.push(`<option value="${i}">${i + 1}. ${w.name.replace(/[<>&]/g, "")}</option>`);
+  });
+  if (document.activeElement !== sel) {
+    sel.innerHTML = opts.join("");
+    sel.value = opts.some(o => o.includes(`value="${tg.pt}"`)) ? String(tg.pt) : "dest";
+  }
+  if (document.activeElement !== input) input.value = tg.t;
+
+  const isDest = sel.value === "dest";
+  const stopIdx = isDest ? sim.route.length - 1 : sim.route.findIndex(p => p.cidx === Number(sel.value));
+  const tz = isDest ? sim.destTz : (sim.route[stopIdx] ? sim.route[stopIdx].tz : sim.destTz);
+  document.getElementById("targetTzTxt").textContent = (tz >= 0 ? "+" : "") + tz;
+  const tgt = targetUtcMs(tg.t, tz);
+  if (tgt === null || stopIdx <= sim.proj.segIdx) { out.innerHTML = ""; return; }
 
   const availH = (tgt - Date.now()) / 3600_000;
   if (availH <= 0) { out.innerHTML = `<span class="warn">목표 시각이 이미 지났습니다.</span>`; return; }
 
-  const avg = sim.totalDistNm / availH;
-  const diffH = (sim.etaUtcMs - tgt) / 3600_000;
+  const cur = simulateRoute(sim.route, sim.proj, sim.startLat, sim.startLon, sim.baseStw, Date.now(), stopIdx);
+  const distNm = cur.totalDistNm;
+  const diffH = (cur.endUtcMs - tgt) / 3600_000;
   const diffTxt = Math.abs(diffH) < 1 / 120 ? "목표와 일치"
     : diffH > 0 ? `현재 RPM ${state.rpm} 기준 ${fmtHm(diffH)} 늦음` : `현재 RPM ${state.rpm} 기준 ${fmtHm(-diffH)} 빠름`;
-  let html = `남은 시간 <b>${fmtHm(availH)}</b> · 잔여 ${sim.totalDistNm.toFixed(1)} NM<br>` +
-             `필요 평균 SOG <b>${avg.toFixed(2)} kts</b><br>`;
+  let html = `남은 시간 <b>${fmtHm(availH)}</b> · 목표지점까지 ${distNm.toFixed(1)} NM<br>` +
+             `필요 평균 SOG <b>${(distNm / availH).toFixed(2)} kts</b> (통과시각별 조류 반영)<br>`;
 
-  const cruise = solveCruiseSog(sim.segDetails, availH);
-  if (cruise === null) {
+  const sol = solveStwForTarget(sim, stopIdx, tgt);
+  if (sol.status === "impossible") {
     html += `<span class="warn">제한구간·경주해협 고정시간을 고려하면 목표 시각 도착이 불가능합니다.</span>`;
   } else {
-    const needStw = Math.max(2, cruise - sim.avgEnv);
-    const rpm = Math.round(stwToRpm(needStw));
+    const rpm = Math.round(stwToRpm(sol.stw));
     const maxRpm = Math.max(...state.config.curve.map(p => p.rpm));
-    html += `제한구간 제외 순항 SOG <b>${cruise.toFixed(2)} kts</b> → 필요 STW ${needStw.toFixed(1)} kts · 권고 <b>${rpm} RPM</b><br>`;
+    const free = sol.result.segDetails.filter(s => !s.zone);
+    const freeH = free.reduce((s, g) => s + g.segHours, 0);
+    const freeSog = freeH > 0 ? free.reduce((s, g) => s + g.dist, 0) / freeH : null;
+    if (freeSog !== null) html += `제한구간 제외 순항 SOG <b>${freeSog.toFixed(2)} kts</b><br>`;
+    html += `필요 STW ${sol.stw.toFixed(1)} kts · 권고 <b>${rpm} RPM</b><br>`;
+    if (sol.status === "tooSlow") html += `<span class="warn">최저속(2kts)으로도 목표보다 일찍 도착합니다.</span><br>`;
     if (rpm > maxRpm) html += `<span class="warn">커브 최대 RPM(${maxRpm})을 초과합니다.</span><br>`;
-    html += `${diffTxt}`;
-    html += ` <button class="tiny-btn" onclick="applyTargetRpm(${rpm})">이 RPM 적용</button>`;
+    html += `${diffTxt} <button class="tiny-btn" onclick="applyTargetRpm(${rpm})">이 RPM 적용</button>`;
   }
   out.innerHTML = html;
 }
@@ -2005,8 +2075,9 @@ function renderTarget() {
 function onTargetEtaChange() {
   const base = `${state.from}-${state.to}`;
   state.targetEtas = state.targetEtas || {};
-  const v = document.getElementById("targetEtaInput").value;
-  if (v) state.targetEtas[base] = v; else delete state.targetEtas[base];
+  const t = document.getElementById("targetEtaInput").value;
+  const pt = document.getElementById("targetPtSel").value || "dest";
+  if (t || pt !== "dest") state.targetEtas[base] = { pt, t }; else delete state.targetEtas[base];
   saveState();
   renderTarget();
 }
