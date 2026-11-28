@@ -211,6 +211,41 @@
     padding: 6px 8px;
   }
   .wp-form .mini-btn { grid-column: 1 / -1; }
+  .wp-tbl {
+    display: grid;
+    grid-template-columns: 18px 1fr 1.25fr 1.25fr 22px 30px;
+    gap: 4px;
+    align-items: center;
+    font-size: 11px;
+    padding: 3px 0;
+    border-bottom: 1px dashed var(--border);
+  }
+  .wp-tbl input[type=text] {
+    width: 100%;
+    min-width: 0;
+    background: #08101C;
+    border: 1px solid #2A456B;
+    border-radius: 5px;
+    color: var(--text);
+    font-size: 11px;
+    padding: 5px 4px;
+  }
+  .wp-tbl input[type=checkbox] { width: 18px; height: 18px; }
+  .wp-tbl button { background: none; border: none; color: #F87171; font-size: 14px; padding: 0; }
+  .wp-tbl-h { color: #94A3B8; font-weight: 700; }
+  .wp-tbl-add { border-bottom: none; margin-top: 6px; }
+  .wp-tbl-eta { grid-column: 2 / -1; color: #22D3EE; margin-top: -2px; }
+  .wp-paste {
+    width: 100%;
+    box-sizing: border-box;
+    background: #08101C;
+    border: 1px solid #2A456B;
+    border-radius: 7px;
+    color: var(--text);
+    font-size: 11px;
+    padding: 6px 8px;
+    margin: 8px 0 4px;
+  }
   .wp-row {
     display: flex;
     justify-content: space-between;
@@ -807,15 +842,20 @@
 
     <div class="sec-title" id="wpSettingsSec">3. 웨이포인트 등록 (입력 순서 = 통과 순서)</div>
     <div class="form-row" style="display:block;color:#94A3B8;font-size:11px;">
-      현재 항로 <b id="wpSettingsRoute"></b> 기준으로 저장되며, 반대 방향 항로에서는 순서를 뒤집어 그대로 사용합니다. 좌표는 WGS-84 도·분(예: 33°10.0'N) 또는 소수 도.
+      현재 항로 <b id="wpSettingsRoute"></b> · 위에서 아래 순서로 통과합니다. 반대 방향 항로에서는 순서를 뒤집어 사용합니다.<br>
+      좌표는 WGS-84 도·분(33°10.0'N) 또는 소수 도. <b>V</b>를 체크한 지점만 ETA·거리를 계산해 표시합니다. 칸을 눌러 바로 수정할 수 있습니다.
     </div>
-    <div class="wp-list" id="wpSettingsList"></div>
-    <div class="wp-form">
-      <input id="wpName" type="text" autocomplete="off" placeholder="이름 (선택)" />
-      <input id="wpLat" type="text" autocomplete="off" placeholder="위도 예: 33°10.0'N" />
-      <input id="wpLon" type="text" autocomplete="off" placeholder="경도 예: 125°30.0'E" />
-      <button class="mini-btn" onclick="addCustomWp()">추가</button>
+    <div id="wpSettingsList"></div>
+    <div class="wp-tbl wp-tbl-add">
+      <span>＋</span>
+      <input id="wpName" type="text" autocomplete="off" placeholder="명칭" onkeydown="if(event.key==='Enter')wpLat.focus()" />
+      <input id="wpLat" type="text" autocomplete="off" placeholder="위도" onkeydown="if(event.key==='Enter')wpLon.focus()" />
+      <input id="wpLon" type="text" autocomplete="off" placeholder="경도" onkeydown="if(event.key==='Enter')addCustomWp()" />
+      <input id="wpEta" type="checkbox" />
+      <button class="mini-btn" style="padding:4px 6px;" onclick="addCustomWp()">추가</button>
     </div>
+    <textarea id="wpPaste" class="wp-paste" rows="3" placeholder="한꺼번에 붙여넣기 (엑셀 복사 가능)&#10;명칭 / 위도 / 경도 / V&#10;예) WP1 / 33°10.0'N / 125°30.0'E / V"></textarea>
+    <button class="btn-sec" onclick="pasteCustomWps()">📥 붙여넣은 목록 추가</button>
 
     <div class="sec-title">4. 기상 데이터 & 설정 백업</div>
     <button class="btn-sec" onclick="refreshGpsAndWeather(true)">🔄 Open-Meteo 최신 해류·바람 강제 재수신</button>
@@ -2130,34 +2170,38 @@ function renderWpList() {
   const list = wpListFor(state.from, state.to);
   const sim = lastSim;
   let passedCount = 0, nextMarked = false;
+  const etaTxt = [];
   const rows = list.map((w, i) => {
     const j = sim ? sim.route.findIndex(p => p.cidx === i) : -1;
     const passed = j >= 0 && !sim.proj.useStart && j <= sim.proj.segIdx;
-    let status = "";
     let color = "";
+    let right = "";
     if (passed) {
       passedCount++;
-      status = "✔ 통과";
       color = "color:#64748B;";
+      right = "✔ 통과";
     } else if (j >= 0) {
       const seg = sim.segDetails.find(s => s.to.cidx === i);
-      if (seg) {
-        status = `${seg.cumNm.toFixed(1)} NM · ${fmtDateTz(seg.etaUtcMs, sim.route[j].tz)}`;
-      }
       if (!nextMarked) {
         nextMarked = true;
-        status = "▶ 다음 " + status;
         color = "color:#22D3EE;font-weight:700;";
+        right = "▶ 다음<br>";
       }
+      if (w.eta && seg) right += `${seg.cumNm.toFixed(1)} NM<br>${fmtDateTz(seg.etaUtcMs, sim.route[j].tz)}`;
     }
+    etaTxt[i] = right.replace(/<br>/g, " ").replace(/^▶ 다음\s*/, "").trim();
     return `
     <div class="wp-row" style="${color}">
-      <span>${i + 1}. ${w.name.replace(/[<>&]/g, "")} · ${fmtDms(w.lat, "N", "S")} ${fmtDms(w.lon, "E", "W")}<br><small>${status}</small></span>
+      <span>${i + 1}. ${escHtml(w.name)}${w.eta ? " <b style='color:#22D3EE'>V</b>" : ""}<br><small>${fmtDms(w.lat, "N", "S")} ${fmtDms(w.lon, "E", "W")}</small></span>
+      <span style="text-align:right;font-size:11px;">${right}</span>
     </div>`;
   });
   document.getElementById("wpCount").textContent = list.length ? `${passedCount}/${list.length} 통과` : "";
   document.getElementById("wpList").innerHTML = list.length ? rows.join("") : `<div style="font-size:12px;color:#94A3B8;">등록된 웨이포인트 없음</div>`;
-  renderWpSettingsList(list);
+  list.forEach((w, i) => {
+    const el = document.getElementById("wpEta" + i);
+    if (el) el.textContent = w.eta ? (etaTxt[i] || "-") : (etaTxt[i] === "✔ 통과" ? "✔ 통과" : "");
+  });
 
   const key = routeKeyOf();
   if (wpPassedPrev.key === key && passedCount > wpPassedPrev.count) {
@@ -2166,48 +2210,99 @@ function renderWpList() {
   wpPassedPrev = { key, count: passedCount };
 }
 
-function renderWpSettingsList(list) {
-  document.getElementById("wpSettingsRoute").textContent = `${PORTS[state.from].name} → ${PORTS[state.to].name}`;
-  document.getElementById("wpSettingsList").innerHTML = list.map((w, i) => `
-    <div class="wp-row">
-      <span>${i + 1}. ${w.name.replace(/[<>&]/g, "")} · ${fmtDms(w.lat, "N", "S")} ${fmtDms(w.lon, "E", "W")}</span>
-      <button onclick="removeCustomWp(${i})">✕</button>
-    </div>`).join("");
+function escHtml(s) {
+  return String(s).replace(/[<>&"']/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-// 저장 위치(정방향/역방향 키)를 찾아 진행 방향 순서 기준으로 추가·삭제
-function wpStore() {
+// 설정창 웨이포인트 표(엑셀식): 행마다 명칭/위도/경도/V/ETA. 구조 변경 시에만 다시 그림
+function renderWpSettingsList(list = wpListFor(state.from, state.to)) {
+  document.getElementById("wpSettingsRoute").textContent = `${PORTS[state.from].name} → ${PORTS[state.to].name}`;
+  document.getElementById("wpSettingsList").innerHTML = list.length ? `
+    <div class="wp-tbl wp-tbl-h"><span>#</span><span>명칭</span><span>위도</span><span>경도</span><span>V</span><span></span></div>` +
+    list.map((w, i) => `
+    <div class="wp-tbl">
+      <span>${i + 1}</span>
+      <input type="text" value="${escHtml(w.name)}" onchange="editCustomWp(${i},'name',this)" />
+      <input type="text" value="${fmtDms(w.lat, "N", "S", 3)}" onchange="editCustomWp(${i},'lat',this)" />
+      <input type="text" value="${fmtDms(w.lon, "E", "W", 3)}" onchange="editCustomWp(${i},'lon',this)" />
+      <input type="checkbox" ${w.eta ? "checked" : ""} onchange="editCustomWp(${i},'eta',this)" />
+      <button onclick="removeCustomWp(${i})">✕</button>
+      <small id="wpEta${i}" class="wp-tbl-eta"></small>
+    </div>`).join("") : "";
+}
+
+// 진행 방향 순서의 목록을 저장 (반대 방향으로 저장돼 있던 항목은 이 방향으로 옮김)
+function setWpList(list) {
   const m = state.customWps = state.customWps || {};
   const direct = `${state.from}-${state.to}`, rev = `${state.to}-${state.from}`;
-  if (m[direct]) return { key: direct, reversed: false };
-  if (m[rev]) return { key: rev, reversed: true };
-  return { key: direct, reversed: false };
+  delete m[rev];
+  if (list.length) m[direct] = list; else delete m[direct];
+  saveState();
+  renderWpSettingsList(list);
+  runSimulation();
+}
+
+function validLatLon(lat, lon) {
+  return !isNaN(lat) && !isNaN(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
 }
 
 function addCustomWp() {
   const lat = parseCoord(document.getElementById("wpLat").value, /S|남/);
   const lon = parseCoord(document.getElementById("wpLon").value, /W|서/);
-  if (isNaN(lat) || isNaN(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+  if (!validLatLon(lat, lon)) {
     showToast("올바른 위도·경도를 입력하세요.");
     return;
   }
-  const { key, reversed } = wpStore();
-  const list = (state.customWps[key] = state.customWps[key] || []);
+  const list = wpListFor(state.from, state.to).slice();
   const name = document.getElementById("wpName").value.trim() || `WP${list.length + 1}`;
-  if (reversed) list.unshift({ name, lat, lon }); else list.push({ name, lat, lon });
+  list.push({ name, lat, lon, eta: document.getElementById("wpEta").checked });
   ["wpName", "wpLat", "wpLon"].forEach(id => { document.getElementById(id).value = ""; });
+  document.getElementById("wpEta").checked = false;
+  setWpList(list);
+  document.getElementById("wpName").focus();
+}
+
+// 명칭 / 위도 / 경도 / V 를 줄마다 붙여넣기 (엑셀 복사 = 탭, 슬래시·세미콜론도 가능)
+function pasteCustomWps() {
+  const ta = document.getElementById("wpPaste");
+  const list = wpListFor(state.from, state.to).slice();
+  let added = 0, bad = 0;
+  ta.value.split(/\r?\n/).forEach(line => {
+    if (!line.trim()) return;
+    const parts = (/\t/.test(line) ? line.split("\t") : /[\/;]/.test(line) ? line.split(/[\/;]/) : line.split(","))
+      .map(t => t.trim());
+    const lat = parseCoord(parts[1], /S|남/), lon = parseCoord(parts[2], /W|서/);
+    if (!validLatLon(lat, lon)) { bad++; return; }
+    list.push({ name: parts[0] || `WP${list.length + 1}`, lat, lon, eta: /^(v|y|o|1|✔|✓|true|예)$/i.test(parts[3] || "") });
+    added++;
+  });
+  if (added) { ta.value = ""; setWpList(list); }
+  showToast(`${added}개 추가${bad ? `, ${bad}줄 형식 오류` : ""}`);
+}
+
+function editCustomWp(i, field, el) {
+  const list = wpListFor(state.from, state.to).map(w => ({ ...w }));
+  const w = list[i];
+  if (!w) return;
+  if (field === "name") w.name = el.value.trim() || w.name;
+  else if (field === "eta") w.eta = el.checked;
+  else {
+    const v = field === "lat" ? parseCoord(el.value, /S|남/) : parseCoord(el.value, /W|서/);
+    const ok = field === "lat" ? v >= -90 && v <= 90 : v >= -180 && v <= 180;
+    if (isNaN(v) || !ok) { showToast("올바른 좌표가 아닙니다."); el.value = field === "lat" ? fmtDms(w.lat, "N", "S", 3) : fmtDms(w.lon, "E", "W", 3); return; }
+    w[field] = v;
+  }
+  const m = state.customWps = state.customWps || {};
+  delete m[`${state.to}-${state.from}`];
+  m[`${state.from}-${state.to}`] = list;
   saveState();
   runSimulation();
-  showToast("웨이포인트 추가됨. 해류·바람은 갱신 버튼으로 다시 받아야 반영됩니다.");
 }
 
 function removeCustomWp(i) {
-  const { key, reversed } = wpStore();
-  const list = state.customWps[key] || [];
-  list.splice(reversed ? list.length - 1 - i : i, 1);
-  if (!list.length) delete state.customWps[key];
-  saveState();
-  runSimulation();
+  const list = wpListFor(state.from, state.to).slice();
+  list.splice(i, 1);
+  setWpList(list);
 }
 
 function toggleManualPos() {
@@ -2270,6 +2365,8 @@ function openSettings(toWaypoints) {
   document.getElementById("cfgQiongHours").value = state.config.qiongHours;
   renderCurveTable();
   document.getElementById("settingsSheet").classList.add("open");
+  renderWpSettingsList();
+  renderWpList();
   if (toWaypoints === true) document.getElementById("wpSettingsSec").scrollIntoView();
 }
 
