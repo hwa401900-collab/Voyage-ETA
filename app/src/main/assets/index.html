@@ -610,8 +610,8 @@
       </div>
     </div>
     <div class="manual-pos-box" id="manualPosBox">
-      <input id="manualLat" type="number" step="0.001" placeholder="위도 예: 32.500" />
-      <input id="manualLon" type="number" step="0.001" placeholder="경도 예: 123.800" />
+      <input id="manualLat" type="text" inputmode="text" autocomplete="off" placeholder="위도 예: 37°27.5'N" />
+      <input id="manualLon" type="text" inputmode="text" autocomplete="off" placeholder="경도 예: 126°36.0'E" />
       <button class="mini-btn" onclick="applyManualPos()">적용</button>
     </div>
   </div>
@@ -1835,14 +1835,37 @@ function toggleManualPos() {
   const box = document.getElementById("manualPosBox");
   box.classList.toggle("open");
   if (box.classList.contains("open")) {
-    document.getElementById("manualLat").value = state.pos.lat.toFixed(4);
-    document.getElementById("manualLon").value = state.pos.lon.toFixed(4);
+    document.getElementById("manualLat").value = fmtDms(state.pos.lat, "N", "S");
+    document.getElementById("manualLon").value = fmtDms(state.pos.lon, "E", "W");
   }
 }
 
+// WGS-84 좌표 문자열 파서: 37°27.5'N / 37 27.5 N / 37°27'30"N / 3727.5N / 37.458 / -37.458
+function parseCoord(text, negChars) {
+  let s = String(text || "").toUpperCase().trim();
+  if (!s) return NaN;
+  let sign = 1;
+  if (/[SW남서]/.test(s) && negChars.test(s)) sign = -1;
+  if (s.startsWith("-")) sign = -1;
+  const hasSep = /[°'"′″\s]|º/.test(s.replace(/^[NSEW북남동서]\s*/, "").replace(/\s*[NSEW북남동서]$/, ""));
+  s = s.replace(/[NSEW북남동서]/g, " ");
+  const nums = (s.match(/\d+(?:\.\d+)?/g) || []).map(Number);
+  if (!nums.length || nums.length > 3) return NaN;
+  let deg, min = 0, sec = 0;
+  if (nums.length === 1 && !hasSep && /^\s*-?\d{4,}/.test(s)) {
+    const intPart = Math.floor(nums[0]);
+    deg = Math.floor(intPart / 100);
+    min = nums[0] - deg * 100;
+  } else {
+    [deg, min = 0, sec = 0] = nums;
+  }
+  if (min >= 60 || sec >= 60) return NaN;
+  return sign * (deg + min / 60 + sec / 3600);
+}
+
 function applyManualPos() {
-  const lat = Number(document.getElementById("manualLat").value);
-  const lon = Number(document.getElementById("manualLon").value);
+  const lat = parseCoord(document.getElementById("manualLat").value, /S|남/);
+  const lon = parseCoord(document.getElementById("manualLon").value, /W|서/);
   if (isNaN(lat) || isNaN(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
     showToast("올바른 위도·경도를 입력하세요.");
     return;
